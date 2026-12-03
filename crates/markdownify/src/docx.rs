@@ -43,6 +43,7 @@ struct DocxContext {
     /// Inside `<w:t>`: the only element whose text is document text (not
     /// `<w:delText>`, `<w:instrText>` or whitespace between elements).
     in_t: bool,
+    in_run: bool,
 }
 
 impl DocxContext {
@@ -69,6 +70,7 @@ impl DocxContext {
             inline,
             in_drawing: false,
             in_t: false,
+            in_run: false,
         }
     }
 
@@ -344,6 +346,9 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                 b"w:t" => {
                     ctx.in_t = true;
                 }
+                b"w:r" => {
+                    ctx.in_run = true;
+                }
                 _ => {}
             },
 
@@ -401,11 +406,13 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                         ctx.para.num_id = Some(val);
                     }
                 }
-                b"w:tab" => {
-                    ctx.push_text("\t");
+                // Only inside a run: `w:tab` in `w:pPr/w:tabs` defines a tab stop.
+                // Kept in the run buffer so they land between the run's words.
+                b"w:tab" if ctx.in_run => {
+                    ctx.run_buf.push('\t');
                 }
-                b"w:br" => {
-                    ctx.push_text("\n");
+                b"w:br" if ctx.in_run => {
+                    ctx.run_buf.push('\n');
                 }
                 b"a:blip" => {
                     if let Some(rid) = get_attr(&e, b"r:embed", &reader)
@@ -459,6 +466,7 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                     ctx.table_rows.push(std::mem::take(&mut ctx.current_row));
                 }
                 b"w:r" => {
+                    ctx.in_run = false;
                     let raw = std::mem::take(&mut ctx.run_buf);
                     if !raw.is_empty() {
                         let styled = ctx.apply_run_style(&raw);
@@ -566,6 +574,24 @@ mod tests {
         )
         .unwrap();
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn line_breaks_and_tabs_stay_in_place() {
+        let md = parse_docx(
+            docx_with_body(
+                "<w:p><w:r><w:t>Jane Doe</w:t><w:br/><w:t>12 Main Street</w:t></w:r></w:p>\
+                 <w:p><w:pPr><w:tabs><w:tab w:val=\"left\" w:pos=\"2880\"/></w:tabs></w:pPr>\
+                 <w:r><w:t>Total:</w:t><w:tab/><w:t>$1,200</w:t></w:r></w:p>",
+            ),
+            true,
+        )
+        .unwrap();
+        assert!(
+            md.contains("Jane Doe\n12 Main Street"),
+            "line break lost: {md:?}"
+        );
+        assert!(md.contains("\nTotal:\t$1,200"), "tab misplaced: {md:?}");
     }
 
     #[test]
