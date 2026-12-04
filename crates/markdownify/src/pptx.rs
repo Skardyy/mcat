@@ -444,6 +444,11 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => match e.name().as_ref() {
+                // non self closing `<a:br>`, for instance with an `<a:rPr>` child
+                b"a:br" if ctx.in_tx_body || ctx.in_cell => {
+                    // two spaces before the newline so md renders it as a line break
+                    ctx.push_run_text("  \n", "\n");
+                }
                 b"p:sp" => {
                     ctx.in_title_shape = false;
                 }
@@ -504,6 +509,10 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
             },
 
             Ok(Event::Empty(e)) => match e.name().as_ref() {
+                b"a:br" if ctx.in_tx_body || ctx.in_cell => {
+                    // two spaces before the newline so md renders it as a line break
+                    ctx.push_run_text("  \n", "\n");
+                }
                 b"p:cNvPr" => {
                     let id = get_attr(&e, b"id", &reader);
                     ctx.in_title_shape = title_shape_id.is_some() && id == title_shape_id;
@@ -679,7 +688,8 @@ pub fn parse_pptx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
 
 #[cfg(test)]
 mod tests {
-    use super::parse_pptx;
+    use super::{PptxContext, parse_pptx, parse_slide};
+    use std::collections::HashMap;
     static FIXTURE: &[u8] = include_bytes!("../fixtures/fixture.pptx");
 
     fn parse() -> String {
@@ -866,5 +876,18 @@ mod tests {
         let md = parse();
         assert!(!md.contains("<p:"), "PresentationML leaked");
         assert!(!md.contains("<a:"), "DrawingML leaked");
+    }
+
+    #[test]
+    fn soft_line_break_is_kept() {
+        let xml = "<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p>\
+                   <a:r><a:t>First line</a:t></a:r><a:br/><a:r><a:t>Second line</a:t></a:r>\
+                   <a:br><a:rPr/></a:br><a:r><a:t>Third line</a:t></a:r>\
+                   </a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>";
+        let md = parse_slide(xml, PptxContext::new(HashMap::new(), HashMap::new(), true)).unwrap();
+        assert!(
+            md.contains("First line  \nSecond line  \nThird line"),
+            "line break lost: {md:?}"
+        );
     }
 }
