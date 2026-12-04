@@ -1,3 +1,7 @@
+## V0.6.10 (SRC)
+
+- feat(markdown_viewer): inherit the syntax ext for files without ext/txt
+
 ## V0.6.9
 
 - fix(markdownify): print xlsx dates as dates, (#118, @jayhemnani9910)
