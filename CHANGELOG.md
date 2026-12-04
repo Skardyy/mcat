@@ -1,6 +1,7 @@
 ## V0.6.10 (SRC)
 
 - feat(markdown_viewer): inherit the syntax ext for files without ext/txt
+- fix(markdownify): escape pipes and line breaks in table cells (#121, @jayhemnani9910)
 
 ## V0.6.9
 
