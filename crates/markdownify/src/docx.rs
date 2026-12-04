@@ -469,7 +469,18 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                     ctx.in_run = false;
                     let raw = std::mem::take(&mut ctx.run_buf);
                     if !raw.is_empty() {
-                        let styled = ctx.apply_run_style(&raw);
+                        // style only the words
+                        let core = raw.trim();
+                        let mut styled = if core.is_empty() {
+                            raw
+                        } else {
+                            let (lead, trail) = raw.split_once(core).unwrap_or_default();
+                            format!("{lead}{}{trail}", ctx.apply_run_style(core))
+                        };
+                        // table newlines turns into <br> later, normal text needs two spaces to render as a newline in md
+                        if !ctx.in_table {
+                            styled = styled.replace('\n', "  \n");
+                        }
 
                         if !ctx.in_table && ctx.para.indent > 0 {
                             let depth = ctx.para.indent as usize;
@@ -588,7 +599,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            md.contains("Jane Doe\n12 Main Street"),
+            md.contains("Jane Doe  \n12 Main Street"),
             "line break lost: {md:?}"
         );
         assert!(md.contains("\nTotal:\t$1,200"), "tab misplaced: {md:?}");
