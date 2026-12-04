@@ -183,8 +183,7 @@ impl MarkdownifyInput {
             ),
             (|_| false, &["html", "htm"], &|| {
                 let html = parse_text(bytes)?;
-                let md = format!("```html\n{html}\n```");
-                Ok(md)
+                Ok(file_fallback(&html, Some("html")))
             }),
             (
                 |_| false,
@@ -375,7 +374,15 @@ fn parse_text(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {
 
 fn file_fallback(content: &str, ext: Option<&str>) -> String {
     let ext = ext.unwrap_or("");
-    format!("```{ext}\n{content}\n```")
+    let fence = code_fence(content);
+    format!("{fence}{ext}\n{content}\n{fence}")
+}
+
+/// A backtick fence longer than any backtick run in `content`, so a ```
+/// inside the file cannot close the code block early.
+fn code_fence(content: &str) -> String {
+    let longest = content.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
 }
 
 fn image_fallback(path: Option<&str>, bytes: Option<&[u8]>) -> String {
@@ -456,6 +463,22 @@ mod tests {
         let out = convert_with_ext(b"graph TD\n  A --> B", "mmd");
         assert!(out.starts_with("```"));
         assert!(out.contains("graph TD"));
+    }
+
+    #[test]
+    fn code_fence_is_longer_than_backtick_runs_in_the_file() {
+        let src = b"doc = \"\"\"\n```python\nprint(1)\n```\n\"\"\"";
+        let out = convert_with_ext(src, "py");
+        assert_eq!(
+            out,
+            "````py\ndoc = \"\"\"\n```python\nprint(1)\n```\n\"\"\"\n````"
+        );
+    }
+
+    #[test]
+    fn html_fence_is_longer_than_backtick_runs_in_the_file() {
+        let out = convert_with_ext(b"<pre>````</pre>", "html");
+        assert_eq!(out, "`````html\n<pre>````</pre>\n`````");
     }
 
     #[test]
