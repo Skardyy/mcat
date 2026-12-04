@@ -510,6 +510,16 @@ pub fn format_code_full(code: &str, lang: &str, ctx: &AnsiContext) -> String {
     let syntax = resolve_syntax(ctx, lang, code);
     let mut highlighter = HighlightLines::new(syntax, &ts);
 
+    // syntax is already correct, just inherit the syntax ext so header will show it too
+    let lang = if lang != "text" {
+        lang
+    } else {
+        syntax
+            .file_extensions
+            .first()
+            .map(|v| v.as_str())
+            .unwrap_or(lang)
+    };
     let header = match get_lang_icon_and_color(lang) {
         Some((icon, color)) => &format!("{color}{icon} {lang}",),
         None => lang,
