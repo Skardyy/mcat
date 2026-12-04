@@ -3,6 +3,7 @@
 - feat(markdown_viewer): inherit the syntax ext for files without ext/txt (#122)
 - fix(markdownify): escape pipes and line breaks in table cells (#121, @jayhemnani9910)
 - fix(markdownify): keep line breaks and tabs in docx and pptx (#120, @jayhemnani9910)
+- fix(markdownify): keep backticks in a file inside its code block (#123, @Rajvira10)
 
 ## V0.6.9
 
