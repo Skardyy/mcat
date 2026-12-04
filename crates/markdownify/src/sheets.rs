@@ -29,14 +29,27 @@ fn detect_delimiter(line: &str) -> u8 {
 /// ```
 pub fn to_markdown_table(headers: &[String], rows: &[Vec<String>]) -> String {
     let mut output = String::new();
-    output += &format!("| {} |\n", headers.join(" | "));
+    output += &format!("| {} |\n", join_cells(headers));
     output += &format!("|{}|\n", vec!["---"; headers.len()].join("|"));
 
     for row in rows {
-        output += &format!("| {} |\n", row.join(" | "));
+        output += &format!("| {} |\n", join_cells(row));
     }
 
     output
+}
+
+/// A `|` or a line break inside a cell would end the cell or the row.
+fn join_cells(cells: &[String]) -> String {
+    cells
+        .iter()
+        .map(|c| {
+            c.replace('|', "\\|")
+                .replace("\r\n", "<br>")
+                .replace('\n', "<br>")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 pub fn parse_sheets(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {
@@ -110,7 +123,7 @@ pub fn parse_csv(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {
 
 #[cfg(test)]
 mod tests {
-    use super::cell_text;
+    use super::{cell_text, to_markdown_table};
     use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
 
     #[test]
@@ -119,5 +132,15 @@ mod tests {
         assert_eq!(cell_text(&date(45366.0)), "2024-03-15");
         assert_eq!(cell_text(&date(45367.395833333336)), "2024-03-16 09:30:00");
         assert_eq!(cell_text(&Data::Float(45366.0)), "45366");
+    }
+
+    #[test]
+    fn pipes_and_line_breaks_stay_in_their_cell() {
+        let headers = vec!["name".into(), "address".into()];
+        let rows = vec![vec!["Jane | Doe".into(), "12 Main St\nSpringfield".into()]];
+        assert_eq!(
+            to_markdown_table(&headers, &rows),
+            "| name | address |\n|---|---|\n| Jane \\| Doe | 12 Main St<br>Springfield |\n"
+        );
     }
 }
