@@ -266,6 +266,29 @@ impl Wininfo {
         Err(RasterError::InvalidDimensionFormat)
     }
 
+    /// applies the requested `width` and `height` over `original`, a `None` side stays as it is.
+    /// the result is in pixels, or for ascii in columns by half rows.
+    pub fn resolve_dims(
+        &self,
+        original: (u32, u32),
+        width: Option<&str>,
+        height: Option<&str>,
+        is_ascii: bool,
+    ) -> Result<(u32, u32), RasterError> {
+        let width = match width {
+            Some(w) if is_ascii => self.dim_to_cells(w, SizeDirection::Width)?,
+            Some(w) => self.dim_to_px(w, SizeDirection::Width)?,
+            None => original.0,
+        };
+        let height = match height {
+            // in ascii we use half blocks, so mul by 2
+            Some(h) if is_ascii => self.dim_to_cells(h, SizeDirection::Height)? * 2,
+            Some(h) => self.dim_to_px(h, SizeDirection::Height)?,
+            None => original.1,
+        };
+        Ok((width, height))
+    }
+
     /// Parses a dimension string into terminal cells.
     ///
     /// Accepts: `"40"` or `"40c"` (cells), `"1920px"` (pixels), `"80%"` (percentage of terminal).

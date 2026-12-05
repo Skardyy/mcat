@@ -11,11 +11,7 @@ use infer::{
 use lzma_rust2::XzReader;
 use markdownify::MarkdownifyInput;
 use pelite::PeFile;
-use rasteroid::{
-    RasterEncoder,
-    image_extended::InlineImage,
-    term_misc::{SizeDirection, Wininfo},
-};
+use rasteroid::{RasterEncoder, image_extended::InlineImage, term_misc::Wininfo};
 use ratex_layout::{LayoutOptions, layout, to_display_list};
 use ratex_render::{RenderOptions, render_to_png};
 use ratex_types::{Color as MathColor, MathStyle};
@@ -720,20 +716,16 @@ pub fn svg_to_image(
     let src_width = pixmap_size.width();
     let src_height = pixmap_size.height();
 
-    let width = match width {
-        Some(w) if needs_resize => match is_ascii {
-            true => wininfo.dim_to_cells(w, SizeDirection::Width)?,
-            false => wininfo.dim_to_px(w, SizeDirection::Width)?,
-        },
-        _ => (src_width as u32).min(wininfo.spx_width as u32),
-    };
-    let height = match height {
-        Some(h) if needs_resize => match is_ascii {
-            true => wininfo.dim_to_cells(h, SizeDirection::Height)? * 2,
-            false => wininfo.dim_to_px(h, SizeDirection::Height)?,
-        },
-        _ => (src_height as u32).min(wininfo.spx_height as u32),
-    };
+    let original = (
+        (src_width as u32).min(wininfo.spx_width as u32),
+        (src_height as u32).min(wininfo.spx_height as u32),
+    );
+    let (width, height) = wininfo.resolve_dims(
+        original,
+        width.filter(|_| needs_resize),
+        height.filter(|_| needs_resize),
+        is_ascii,
+    )?;
     let (target_width, target_height) =
         rasteroid::image_extended::calc_fit(src_width as u32, src_height as u32, width, height);
     let scale_x = target_width as f32 / src_width;
@@ -851,20 +843,12 @@ pub fn math_to_image(
         .find_map(|(open, close)| src.strip_prefix(open)?.strip_suffix(close))
         .unwrap_or(src);
 
-    let max_width = match width {
-        Some(w) if needs_resize => match is_ascii {
-            true => wininfo.dim_to_cells(w, SizeDirection::Width)?,
-            false => wininfo.dim_to_px(w, SizeDirection::Width)?,
-        },
-        _ => wininfo.spx_width as u32,
-    };
-    let max_height = match height {
-        Some(h) if needs_resize => match is_ascii {
-            true => wininfo.dim_to_cells(h, SizeDirection::Height)? * 2,
-            false => wininfo.dim_to_px(h, SizeDirection::Height)?,
-        },
-        _ => wininfo.spx_height as u32,
-    };
+    let (max_width, max_height) = wininfo.resolve_dims(
+        (wininfo.spx_width as u32, wininfo.spx_height as u32),
+        width.filter(|_| needs_resize),
+        height.filter(|_| needs_resize),
+        is_ascii,
+    )?;
     let cell_height = wininfo.spx_height as f32 / wininfo.sc_height.max(1) as f32;
     let row = cell_height.ceil() as u32;
     // if height is more then a single row, render as compact, more readable
