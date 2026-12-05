@@ -26,7 +26,7 @@ use std::{
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 use tempfile::NamedTempFile;
 
@@ -544,6 +544,12 @@ impl McatFile {
 
 // converting methods.
 
+static FONTDB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    Arc::new(db)
+});
+
 pub fn svg_to_image(
     bytes: &[u8],
     wininfo: &Wininfo,
@@ -553,13 +559,16 @@ pub fn svg_to_image(
     pad: bool,
     needs_resize: bool,
 ) -> Result<DynamicImage> {
-    let mut opt = Options::default();
-
-    // allowing text
-    let mut fontdb = fontdb::Database::new();
-    fontdb.load_system_fonts();
-    opt.fontdb = std::sync::Arc::new(fontdb);
-    opt.text_rendering = usvg::TextRendering::OptimizeLegibility;
+    let has_text = bytes.windows(5).any(|w| w == b"<text");
+    let opt = Options {
+        fontdb: if has_text {
+            FONTDB.clone()
+        } else {
+            Default::default()
+        },
+        text_rendering: usvg::TextRendering::OptimizeLegibility,
+        ..Default::default()
+    };
 
     let tree = Tree::from_data(bytes, &opt)?;
     let pixmap_size = tree.size();

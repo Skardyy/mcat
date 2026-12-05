@@ -1,6 +1,7 @@
 ## V0.6.10 (SRC)
 
 - feat(markdown_viewer): inherit the syntax ext for files without ext/txt (#122)
+- feat: init font db for svg_to_image once and only if the svg contains
 - fix(markdownify): escape pipes and line breaks in table cells (#121, @jayhemnani9910)
 - fix(markdownify): keep line breaks and tabs in docx and pptx (#120, @jayhemnani9910)
 - fix(markdownify): keep backticks in a file inside its code block (#123, @Rajvira10)
