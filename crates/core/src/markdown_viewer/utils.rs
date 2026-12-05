@@ -15,7 +15,10 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::config::Theme;
 
-use super::render::{AnsiContext, BOLD, RESET};
+use super::{
+    image_preprocessor::node_as_image,
+    render::{AnsiContext, BOLD, RESET},
+};
 
 static ANSI_ESCAPE_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
@@ -784,7 +787,7 @@ pub fn prettify_latex(src: &str, ctx: &AnsiContext) -> String {
     out
 }
 
-pub fn preprocess_ast<'a>(root: &'a AstNode<'a>, theme: &Theme) {
+pub fn preprocess_ast<'a>(root: &'a AstNode<'a>) {
     for node in root.descendants() {
         if !matches!(node.data.borrow().value, NodeValue::CodeBlock(_)) {
             continue;
@@ -812,24 +815,22 @@ pub fn preprocess_ast<'a>(root: &'a AstNode<'a>, theme: &Theme) {
         {
             cb.info = info;
         }
+    }
+}
 
-        let mermaid_source = {
-            let data = node.data.borrow();
-            let NodeValue::CodeBlock(ref cb) = data.value else {
-                unreachable!()
-            };
-            matches!(cb.info.trim(), "mermaid" | "mmd").then(|| cb.literal.clone())
+/// replaces mermaid and math blocks with svg images
+pub fn embed_blocks<'a>(root: &'a AstNode<'a>, theme: &Theme) {
+    for node in root.descendants() {
+        let Some((_, file)) = node_as_image(node) else {
+            continue;
         };
-        if let Some(source) = mermaid_source {
-            let mut opts = mermaid_rs_renderer::RenderOptions::modern();
-            opts.theme = theme.to_custom().to_mermaid_theme();
-            if let Ok(svg) = mermaid_rs_renderer::render_with_options(&source, opts) {
-                let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
-                node.data.borrow_mut().value = NodeValue::Image(Box::new(NodeLink {
-                    url: format!("data:image/svg+xml;base64,{b64}"),
-                    title: String::new(),
-                }));
-            }
+        // blocks that fail to render stay as source
+        if let Ok(svg) = file.to_svg(theme) {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+            node.data.borrow_mut().value = NodeValue::Image(Box::new(NodeLink {
+                url: format!("data:image/svg+xml;base64,{b64}"),
+                title: String::new(),
+            }));
         }
     }
 }
@@ -1068,7 +1069,8 @@ mod preprocess_ast_tests {
     fn infos_and_images(md: &str) -> (Vec<String>, usize) {
         let arena = Arena::new();
         let root = parse_document(&arena, md, &comrak::Options::default());
-        preprocess_ast(root, &Theme::default());
+        preprocess_ast(root);
+        embed_blocks(root, &Theme::default());
 
         let mut infos = Vec::new();
         let mut images = 0;

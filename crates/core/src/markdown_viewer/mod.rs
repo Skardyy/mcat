@@ -4,7 +4,10 @@ pub mod render;
 pub mod utils;
 
 use crate::{
-    markdown_viewer::{render::build_toc, utils::preprocess_ast},
+    markdown_viewer::{
+        render::build_toc,
+        utils::{embed_blocks, preprocess_ast},
+    },
     themes::CustomTheme,
 };
 use comrak::{Arena, format_html_with_plugins, options, plugins::syntect::SyntectAdapterBuilder};
@@ -27,7 +30,7 @@ pub fn md_to_ansi(
     let arena = Arena::new();
     let opts = comrak_options();
     let root = comrak::parse_document(&arena, &md, &opts);
-    preprocess_ast(root, &config.theme);
+    preprocess_ast(root);
 
     let padding = config.padding as usize;
 
@@ -99,7 +102,8 @@ pub fn md_to_html(markdown: &str, theme: &Theme, style: bool) -> String {
 
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, markdown, &options);
-    preprocess_ast(root, theme);
+    preprocess_ast(root);
+    embed_blocks(root, theme);
 
     let theme = CustomTheme::from(theme);
     let mut theme_set = ThemeSet::load_defaults();

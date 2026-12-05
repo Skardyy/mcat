@@ -2360,6 +2360,7 @@ dependencies = [
  "ratex-layout",
  "ratex-parser",
  "ratex-render",
+ "ratex-svg",
  "ratex-types",
  "rayon",
  "regex",
@@ -3219,6 +3220,23 @@ dependencies = [
  "serde_json",
  "tiny-skia 0.11.4",
  "ttf-parser",
+]
+
+[[package]]
+name = "ratex-svg"
+version = "0.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4b27a22f977b0a1bd63d0e24f5b2d94d45baad4ae4e5534a1cd03835cb84561"
+dependencies = [
+ "ab_glyph",
+ "base64 0.22.1",
+ "ratex-font",
+ "ratex-font-loader",
+ "ratex-katex-fonts",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-types",
+ "ratex-unicode-font",
 ]
 
 [[package]]

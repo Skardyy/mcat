@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    image_preprocessor::{ImagePreprocessor, math_key},
+    image_preprocessor::{ImagePreprocessor, block_key},
     utils::{
         format_code_box, format_code_full, format_code_simple, format_tb, wrap_char_based,
         wrap_highlighted_line,
@@ -160,7 +160,12 @@ fn render_math<'a>(node: &'a AstNode<'a>, ctx: &mut AnsiContext) -> String {
         panic!()
     };
 
-    if display_math && let Some(img) = ctx.image_preprocessor.mapper.get(&math_key(literal)) {
+    if display_math
+        && let Some(img) = ctx
+            .image_preprocessor
+            .mapper
+            .get(&block_key("math", literal))
+    {
         return img.placeholder.clone();
     }
 
@@ -371,8 +376,10 @@ fn render_code_block<'a>(node: &'a AstNode<'a>, ctx: &mut AnsiContext) -> String
         &node_code_block.info
     };
 
-    if info.trim() == "math"
-        && let Some(img) = ctx.image_preprocessor.mapper.get(&math_key(literal))
+    if let Some(img) = ctx
+        .image_preprocessor
+        .mapper
+        .get(&block_key(info.trim(), literal))
     {
         return img.placeholder.clone();
     }

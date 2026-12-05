@@ -21,7 +21,7 @@ use regex::Regex;
 
 use tracing::{info, warn};
 
-use crate::mcat_file::{McatFile, math_to_image};
+use crate::mcat_file::{McatFile, McatKind, is_latex_math, math_to_image};
 use crate::prompter::RUNTIME;
 use crate::{
     config::{McatConfig, MdImageMode},
@@ -69,13 +69,9 @@ fn handle_local_image(path: &str, markdown_file_dir: Option<&Path>) -> Result<Mc
     anyhow::bail!("Local image file not found: {}", path)
 }
 
-enum Source {
-    File(McatFile),
-    Math(String),
-}
-
-pub fn math_key(literal: &str) -> String {
-    format!("math:{}", literal.trim())
+/// the mapper key of an image made from a block's content
+pub fn block_key(lang: &str, literal: &str) -> String {
+    format!("{lang}:{}", literal.trim())
 }
 
 pub struct ImagePreprocessor {
@@ -114,11 +110,11 @@ impl ImagePreprocessor {
             }
         };
 
-        let mut formulas = Vec::new();
-        extract_formulas(node, &mut formulas);
+        let mut blocks = Vec::new();
+        extract_blocks(node, &mut blocks);
 
         info!(
-            formula_count = formulas.len(),
+            block_count = blocks.len(),
             image_count = urls.len(),
             ?render_mode,
             "preprocessing markdown images"
@@ -131,23 +127,23 @@ impl ImagePreprocessor {
             },
         };
 
-        if render_mode == &MdImageMode::None || (urls.is_empty() && formulas.is_empty()) {
+        if render_mode == &MdImageMode::None || (urls.is_empty() && blocks.is_empty()) {
             return Ok(ImagePreprocessor {
                 mapper: HashMap::new(),
             });
         }
 
-        let (tx, rx) = std::sync::mpsc::channel::<(usize, ImageUrl, Source)>();
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, ImageUrl, McatFile)>();
 
-        // send math formulas into workers
-        for (i, formula) in formulas.into_iter().enumerate() {
+        // send the blocks into workers
+        for (i, (key, file)) in blocks.into_iter().enumerate() {
             let url = ImageUrl {
-                base_url: formula.clone(),
-                original_url: math_key(&formula),
+                base_url: key.clone(),
+                original_url: key,
                 width: None,
                 height: None,
             };
-            let _ = tx.send((urls.len() + i, url, Source::Math(formula)));
+            let _ = tx.send((urls.len() + i, url, file));
         }
 
         // fetch and send urls into workers
@@ -180,7 +176,7 @@ impl ImagePreprocessor {
                                 };
 
                                 if let Some(tmp) = tmp {
-                                    let _ = tx.send((i, url, Source::File(tmp)));
+                                    let _ = tx.send((i, url, tmp));
                                 }
                             }
                         })
@@ -192,25 +188,24 @@ impl ImagePreprocessor {
         let mapper: HashMap<String, ImageElement> = rx
             .into_iter()
             .par_bridge()
-            .filter_map(|(i, url, source)| {
-                let is_math = matches!(source, Source::Math(_));
-                let img = match source {
-                    Source::File(f) => f.to_image(conf, false, false),
-                    Source::Math(m) => {
-                        // in `small` mode everything has to fit in 1 row
-                        let small = render_mode == &MdImageMode::Small;
-                        let height = small.then_some("1c");
-                        math_to_image(
-                            m.as_bytes(),
-                            &conf.theme,
-                            wininfo,
-                            None,
-                            height,
-                            false,
-                            false,
-                            small,
-                        )
-                    }
+            .filter_map(|(i, url, file)| {
+                let is_math = file.kind == McatKind::Tex && is_latex_math(&file.bytes);
+                let img = if is_math {
+                    // in `small` mode everything has to fit in 1 row
+                    let small = render_mode == &MdImageMode::Small;
+                    let height = small.then_some("1c");
+                    math_to_image(
+                        &file.bytes,
+                        &conf.theme,
+                        wininfo,
+                        None,
+                        height,
+                        false,
+                        false,
+                        small,
+                    )
+                } else {
+                    file.to_image(conf, false, false)
                 }
                 .inspect_err(|e| warn!(url = %url.base_url, error = %e, "failed to convert image"))
                 .ok()?;
@@ -382,15 +377,50 @@ fn extract_image_urls<'a>(node: &'a AstNode<'a>, wininfo: &Wininfo, urls: &mut V
     }
 }
 
-fn extract_formulas<'a>(node: &'a AstNode<'a>, formulas: &mut Vec<String>) {
-    for node in node.descendants() {
-        let formula = match &node.data.borrow().value {
-            NodeValue::Math(m) if m.display_math => m.literal.trim().to_owned(),
-            NodeValue::CodeBlock(c) if c.info.trim() == "math" => c.literal.trim().to_owned(),
-            _ => continue,
-        };
-        if !formulas.contains(&formula) {
-            formulas.push(formula);
+/// if the node can be rendered as an image too, e.g. latex math and mermaid
+pub fn node_as_image<'a>(node: &'a AstNode<'a>) -> Option<(String, McatFile)> {
+    let data = node.data.borrow();
+    let (key, kind, source) = match &data.value {
+        NodeValue::Math(m) if m.display_math => (
+            block_key("math", &m.literal),
+            McatKind::Tex,
+            as_math(&m.literal)?,
+        ),
+        NodeValue::CodeBlock(c) => {
+            let lang = c.info.trim();
+            let (kind, source) = match lang {
+                "math" => (McatKind::Tex, as_math(&c.literal)?),
+                "mermaid" | "mmd" => (McatKind::Mermaid, c.literal.clone()),
+                _ => return None,
+            };
+            (block_key(lang, &c.literal), kind, source)
+        }
+        _ => return None,
+    };
+
+    let file = McatFile {
+        bytes: source.into_bytes(),
+        kind,
+        path: None,
+        ext: None,
+        id: None,
+    };
+    Some((key, file))
+}
+
+/// adds the `$$` that is_latex_math looks for, if it isn't there already
+fn as_math(literal: &str) -> Option<String> {
+    if is_latex_math(literal.as_bytes()) {
+        return Some(literal.to_owned());
+    }
+    let wrapped = format!("$${}$$", literal.trim());
+    is_latex_math(wrapped.as_bytes()).then_some(wrapped)
+}
+
+fn extract_blocks<'a>(node: &'a AstNode<'a>, blocks: &mut Vec<(String, McatFile)>) {
+    for (key, file) in node.descendants().filter_map(node_as_image) {
+        if !blocks.iter().any(|(k, _)| *k == key) {
+            blocks.push((key, file));
         }
     }
 }

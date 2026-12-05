@@ -14,7 +14,8 @@ use pelite::PeFile;
 use rasteroid::{RasterEncoder, image_extended::InlineImage, term_misc::Wininfo};
 use ratex_layout::{LayoutOptions, layout, to_display_list};
 use ratex_render::{RenderOptions, render_to_png};
-use ratex_types::{Color as MathColor, MathStyle};
+use ratex_svg::{SvgOptions, render_to_svg};
+use ratex_types::{Color as MathColor, DisplayList, MathStyle};
 use reqwest::Url;
 use resvg::{
     tiny_skia,
@@ -248,6 +249,29 @@ impl McatFile {
         Ok(html)
     }
 
+    pub fn to_svg(&self, theme: &Theme) -> Result<String> {
+        match self.kind {
+            McatKind::Mermaid => mermaid_to_svg(str::from_utf8(&self.bytes)?, theme),
+            McatKind::Tex if is_latex_math(&self.bytes) => {
+                math_to_svg(str::from_utf8(&self.bytes)?, theme)
+            }
+            McatKind::Video
+            | McatKind::Gif
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Pdf
+            | McatKind::Exe
+            | McatKind::JpegXL
+            | McatKind::Lnk
+            | McatKind::Tex
+            | McatKind::Typst
+            | McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Url => anyhow::bail!("cannot turn {:?} into svg", self.kind),
+        }
+    }
+
     pub fn to_image(&self, config: &McatConfig, pad: bool, resize: bool) -> Result<DynamicImage> {
         debug!(kind = ?self.kind, pad, resize, "converting to image");
         let wininfo = config
@@ -275,11 +299,7 @@ impl McatFile {
                 html_to_image(&file)?
             }
             McatKind::Mermaid => {
-                let theme = config.theme.to_custom().to_mermaid_theme();
-                let mut opts = mermaid_rs_renderer::RenderOptions::modern();
-                opts.theme = theme;
-                let svg =
-                    mermaid_rs_renderer::render_with_options(str::from_utf8(&self.bytes)?, opts)?;
+                let svg = self.to_svg(&config.theme)?;
                 svg_to_image(
                     svg.as_bytes(),
                     wininfo,
@@ -685,6 +705,12 @@ impl McatFile {
 
 // converting methods.
 
+fn mermaid_to_svg(source: &str, theme: &Theme) -> Result<String> {
+    let mut opts = mermaid_rs_renderer::RenderOptions::modern();
+    opts.theme = theme.to_custom().to_mermaid_theme();
+    mermaid_rs_renderer::render_with_options(source, opts)
+}
+
 static FONTDB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
@@ -825,6 +851,40 @@ fn pdf_to_album(bytes: &[u8]) -> Result<Vec<DynamicImage>> {
         .collect()
 }
 
+fn math_layout(src: &str, theme: &Theme, style: MathStyle) -> Result<DisplayList> {
+    let src = src.trim();
+    // ratex doesn't want the delimiters
+    let math = MATH_DELIMITERS
+        .iter()
+        .find_map(|(open, close)| src.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(src);
+
+    let (r, g, b) = theme.to_custom().foreground.rgb();
+    let channel = |c: u8| c as f32 / 255.0;
+    let layout_options = LayoutOptions {
+        style,
+        color: MathColor::new(channel(r), channel(g), channel(b), 1.0),
+        ..Default::default()
+    };
+    let ast =
+        ratex_parser::parse(math).map_err(|e| anyhow::anyhow!("failed to parse math: {e}"))?;
+    Ok(to_display_list(&layout(&ast, &layout_options)))
+}
+
+fn math_to_svg(src: &str, theme: &Theme) -> Result<String> {
+    let list = math_layout(src, theme, MathStyle::Display)?;
+    // ratex writes the size in pt, which is 4/3 of a pixel
+    let px_to_pt = 0.75;
+    let options = SvgOptions {
+        font_size: 16.5 * px_to_pt,
+        padding: px_to_pt,
+        stroke_width: SvgOptions::default().stroke_width * px_to_pt,
+        embed_glyphs: true,
+        ..Default::default()
+    };
+    Ok(render_to_svg(&list, &options))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn math_to_image(
     bytes: &[u8],
@@ -836,13 +896,6 @@ pub fn math_to_image(
     pad: bool,
     needs_resize: bool,
 ) -> Result<DynamicImage> {
-    let src = str::from_utf8(bytes)?.trim();
-    // ratex doesn't want the delimiters
-    let math = MATH_DELIMITERS
-        .iter()
-        .find_map(|(open, close)| src.strip_prefix(open)?.strip_suffix(close))
-        .unwrap_or(src);
-
     let (max_width, max_height) = wininfo.resolve_dims(
         (wininfo.spx_width as u32, wininfo.spx_height as u32),
         width.filter(|_| needs_resize),
@@ -854,20 +907,12 @@ pub fn math_to_image(
     // if height is more then a single row, render as compact, more readable
     let compact = needs_resize && !is_ascii && max_height <= row;
 
-    let (r, g, b) = theme.to_custom().foreground.rgb();
-    let channel = |c: u8| c as f32 / 255.0;
-    let layout_options = LayoutOptions {
-        style: if compact {
-            MathStyle::Text
-        } else {
-            MathStyle::Display
-        },
-        color: MathColor::new(channel(r), channel(g), channel(b), 1.0),
-        ..Default::default()
+    let style = if compact {
+        MathStyle::Text
+    } else {
+        MathStyle::Display
     };
-    let ast =
-        ratex_parser::parse(math).map_err(|e| anyhow::anyhow!("failed to parse math: {e}"))?;
-    let list = to_display_list(&layout(&ast, &layout_options));
+    let list = math_layout(str::from_utf8(bytes)?, theme, style)?;
 
     // the size
     let font_size = cell_height * 0.75;

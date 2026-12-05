@@ -8,6 +8,20 @@ use base64::{
 use predicates::prelude::*;
 use tempfile::Builder;
 
+/// mcat with what the output depends on pinned, so the machine running the tests doesn't matter
+fn headless_mcat() -> Command {
+    let mut cmd = Command::cargo_bin("mcat").unwrap();
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("MCAT_") {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.env_remove("TMUX").env("TERM", "xterm");
+    cmd.args(["--no-probe", "--sc", "100x40", "--spx", "900x720"]);
+    cmd.args(["--theme", "github", "--paging", "never"]);
+    cmd
+}
+
 fn dummy_pdf() -> Vec<u8> {
     general_purpose::STANDARD
         .decode(
@@ -48,8 +62,7 @@ fn has_cursor_forward_escape(bytes: &[u8]) -> bool {
 
 #[test]
 fn stdin_md_output_is_raw_markdown() {
-    Command::cargo_bin("mcat")
-        .unwrap()
+    headless_mcat()
         .arg("--output")
         .arg("md")
         .write_stdin("# Header\n\nhello world")
@@ -60,8 +73,7 @@ fn stdin_md_output_is_raw_markdown() {
 
 #[test]
 fn stdin_md_output_is_html() {
-    Command::cargo_bin("mcat")
-        .unwrap()
+    headless_mcat()
         .arg("--output")
         .arg("html")
         .write_stdin("# Header\n\nhello world")
@@ -74,8 +86,7 @@ fn stdin_md_output_is_html() {
 #[test]
 fn stdin_svg_output_is_image() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#;
-    let output = Command::cargo_bin("mcat")
-        .unwrap()
+    let output = headless_mcat()
         .arg("--output")
         .arg("image")
         .write_stdin(svg)
@@ -88,8 +99,7 @@ fn stdin_svg_output_is_image() {
 
 #[test]
 fn stdin_pdf_output_is_image() {
-    let output = Command::cargo_bin("mcat")
-        .unwrap()
+    let output = headless_mcat()
         .arg("--output")
         .arg("image")
         .write_stdin(dummy_pdf())
@@ -102,8 +112,7 @@ fn stdin_pdf_output_is_image() {
 
 #[test]
 fn stdin_pdf_inline_ascii_centers_by_default() {
-    let output = Command::cargo_bin("mcat")
-        .unwrap()
+    let output = headless_mcat()
         .args(["-o", "inline", "--ascii"])
         .write_stdin(dummy_pdf())
         .output()
@@ -118,8 +127,7 @@ fn stdin_pdf_inline_ascii_centers_by_default() {
 
 #[test]
 fn stdin_pdf_inline_ascii_no_center_omits_escape() {
-    let output = Command::cargo_bin("mcat")
-        .unwrap()
+    let output = headless_mcat()
         .args(["-o", "inline", "--ascii", "--no-center"])
         .write_stdin(dummy_pdf())
         .output()
@@ -139,11 +147,7 @@ fn rust_file_piped_is_raw() {
     f.write_all(b"fn main() { println!(\"Hello\"); }\n")
         .unwrap();
 
-    let output = Command::cargo_bin("mcat")
-        .unwrap()
-        .arg(f.path())
-        .output()
-        .unwrap();
+    let output = headless_mcat().arg(f.path()).output().unwrap();
 
     assert!(output.status.success());
     assert_eq!(output.stdout, b"fn main() { println!(\"Hello\"); }\n");
@@ -156,8 +160,7 @@ fn multiple_files_piped_concatenated_raw() {
     let mut b = Builder::new().suffix(".rs").tempfile().unwrap();
     b.write_all(b"fn b() {}\n").unwrap();
 
-    let output = Command::cargo_bin("mcat")
-        .unwrap()
+    let output = headless_mcat()
         .arg(a.path())
         .arg(b.path())
         .output()
@@ -170,9 +173,8 @@ fn multiple_files_piped_concatenated_raw() {
 // see https://github.com/Skardyy/mcat/issues/91
 #[test]
 fn stdin_md_with_color_always_flag_is_rendered_not_raw() {
-    let output = Command::cargo_bin("mcat")
-        .unwrap()
-        .arg("-c")
+    let output = headless_mcat()
+        .args(["--color", "always"])
         .write_stdin("# Header\n\nhello world")
         .output()
         .unwrap();
@@ -184,18 +186,20 @@ fn stdin_md_with_color_always_flag_is_rendered_not_raw() {
     );
 }
 
+fn stdout_of(cmd: &mut Command) -> String {
+    let output = cmd.output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 fn render_tex(source: &str) -> String {
     let mut file = Builder::new().suffix(".tex").tempfile().unwrap();
     file.write_all(source.as_bytes()).unwrap();
-    let output = Command::cargo_bin("mcat")
-        .unwrap()
-        .args(["--kitty", "--color", "always"])
-        .arg(file.path())
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    stdout_of(
+        headless_mcat()
+            .args(["--kitty", "--color", "always"])
+            .arg(file.path()),
+    )
 }
 
 #[test]
@@ -210,8 +214,42 @@ fn math_only_tex_is_rendered_as_image() {
 }
 
 #[test]
-fn other_tex_is_shown_as_source() {
+fn non_math_tex_shows_as_code() {
     for source in ["plain prose", "$$a$$ prose $$b$$", r"\section{prose} $x$"] {
-        assert!(render_tex(source).contains("prose"), "{source}");
+        let shown = render_tex(source);
+        assert!(
+            shown.contains("prose") && !shown.contains("\x1b_G"),
+            "{source}"
+        );
     }
+}
+
+fn render_md(source: &str, args: &[&str]) -> String {
+    stdout_of(
+        headless_mcat()
+            .args(args)
+            .args(["--ext", "md", "--color", "always"])
+            .write_stdin(source),
+    )
+}
+
+#[test]
+fn mermaid_block_is_an_image_or_its_code() {
+    let source = "```mermaid\ngraph TD\n  Start --> End\n```\n";
+
+    // kitty should render image
+    let kitty = render_md(source, &["--kitty", "--md-image", "all"]);
+    assert!(kitty.contains("\x1b_G"));
+
+    // ascii shouldn't
+    let ascii = render_md(source, &["--ascii"]);
+    assert!(ascii.contains("graph") && ascii.contains("Start") && !ascii.contains("\x1b_G"));
+}
+
+#[test]
+fn html_embeds_mermaid_and_math() {
+    // 4 blocks, and inline math which stays as text
+    let source = "```mermaid\ngraph TD\n  a --> b\n```\n\n$$a + b$$\n\n```math\nc\n```\n\n```math\n$$d$$\n```\n\n$x$\n";
+    let html = render_md(source, &["--output", "html"]);
+    assert_eq!(html.matches("data:image/svg+xml").count(), 4);
 }

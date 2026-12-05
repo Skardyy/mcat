@@ -130,6 +130,7 @@ rayon.workspace = true
 ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-render.workspace = true
+ratex-svg.workspace = true
 ratex-types.workspace = true
 regex.workspace = true
 reqwest.workspace = true
