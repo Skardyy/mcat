@@ -248,10 +248,10 @@ fn mermaid_block_is_an_image_or_its_code() {
 
 #[test]
 fn html_embeds_mermaid_and_math() {
-    // 4 blocks, and inline math which stays as text
+    // 4 blocks and 1 inline math
     let source = "```mermaid\ngraph TD\n  a --> b\n```\n\n$$a + b$$\n\n```math\nc\n```\n\n```math\n$$d$$\n```\n\n$x$\n";
     let html = render_md(source, &["--output", "html"]);
-    assert_eq!(html.matches("data:image/svg+xml").count(), 4);
+    assert_eq!(html.matches("data:image/svg+xml").count(), 5);
 }
 
 #[test]
@@ -301,4 +301,13 @@ fn inline_math_renders_as_image_if_it_fits_a_row() {
         let tall = render_md("a $\\dfrac{a}{b}$ b\n", &args);
         assert!(!tall.contains("\x1b_G"), "{mode}");
     }
+}
+
+#[test]
+fn html_aligns_inline_math_to_the_baseline() {
+    let html = render_md("a $\\frac{1}{2}$ b\n", &["--output", "html"]);
+    assert!(html.contains("style=\"vertical-align: -"));
+
+    let block = render_md("$$x$$\n", &["--output", "html"]);
+    assert!(!block.contains("style=\"vertical-align: -"));
 }

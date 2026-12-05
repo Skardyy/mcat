@@ -3,6 +3,7 @@ use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 use base64::Engine;
 use comrak::nodes::{AstNode, NodeLink, NodeValue};
 use itertools::Itertools;
+use ratex_types::MathStyle;
 use regex::Regex;
 use strip_ansi_escapes::strip_str;
 use syntect::{
@@ -13,7 +14,7 @@ use syntect::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::Theme;
+use crate::{config::Theme, mcat_file::math_to_styled_svg};
 
 use super::{
     image_preprocessor::node_as_image,
@@ -818,19 +819,40 @@ pub fn preprocess_ast<'a>(root: &'a AstNode<'a>) {
     }
 }
 
-/// replaces mermaid and math blocks with svg images
+/// replaces mermaid and math with svg images
 pub fn embed_blocks<'a>(root: &'a AstNode<'a>, theme: &Theme) {
+    let data_uri = |svg: String| {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+        format!("data:image/svg+xml;base64,{b64}")
+    };
+
     for node in root.descendants() {
         let Some((_, file)) = node_as_image(node) else {
             continue;
         };
-        // blocks that fail to render stay as source
-        if let Ok(svg) = file.to_svg(theme) {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
-            node.data.borrow_mut().value = NodeValue::Image(Box::new(NodeLink {
-                url: format!("data:image/svg+xml;base64,{b64}"),
-                title: String::new(),
-            }));
+
+        // inline math we should handle with more care since its in between text
+        let is_inline = matches!(&node.data.borrow().value, NodeValue::Math(m) if !m.display_math);
+        let value = if is_inline {
+            let math = String::from_utf8_lossy(&file.bytes);
+            math_to_styled_svg(&math, theme, MathStyle::Text).map(|(svg, depth)| {
+                let src = data_uri(svg);
+                NodeValue::HtmlInline(format!(
+                    r#"<img src="{src}" style="vertical-align: -{depth:.2}px" />"#
+                ))
+            })
+        } else {
+            file.to_svg(theme).map(|svg| {
+                NodeValue::Image(Box::new(NodeLink {
+                    url: data_uri(svg),
+                    title: String::new(),
+                }))
+            })
+        };
+
+        // whatever fails to render stays as source
+        if let Ok(value) = value {
+            node.data.borrow_mut().value = value;
         }
     }
 }

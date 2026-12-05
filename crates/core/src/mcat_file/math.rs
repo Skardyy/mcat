@@ -34,18 +34,28 @@ fn math_layout(src: &str, theme: &Theme, style: MathStyle) -> Result<DisplayList
     Ok(to_display_list(&layout(&ast, &layout_options)))
 }
 
-pub fn math_to_svg(src: &str, theme: &Theme) -> Result<String> {
-    let list = math_layout(src, theme, MathStyle::Display)?;
+/// returns:
+/// - the svg
+/// - how far the formula hangs below the text's baseline, in px
+pub fn math_to_styled_svg(src: &str, theme: &Theme, style: MathStyle) -> Result<(String, f32)> {
+    let list = math_layout(src, theme, style)?;
+    let (font_size, padding) = (16.5, 1.0);
     // ratex writes the size in pt, which is 4/3 of a pixel
     let px_to_pt = 0.75;
     let options = SvgOptions {
-        font_size: 16.5 * px_to_pt,
-        padding: px_to_pt,
+        font_size: font_size * px_to_pt,
+        padding: padding * px_to_pt,
         stroke_width: SvgOptions::default().stroke_width * px_to_pt,
         embed_glyphs: true,
         ..Default::default()
     };
-    Ok(render_to_svg(&list, &options))
+    let depth = list.depth * font_size + padding;
+    Ok((render_to_svg(&list, &options), depth as f32))
+}
+
+pub fn math_to_svg(src: &str, theme: &Theme) -> Result<String> {
+    let (svg, _) = math_to_styled_svg(src, theme, MathStyle::Display)?;
+    Ok(svg)
 }
 
 /// draws a formula, shrinking only if it exceeds the max dimensions.

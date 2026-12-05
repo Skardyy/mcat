@@ -5,8 +5,6 @@ mod pdf;
 mod svg;
 mod video;
 
-pub use math::is_latex_math;
-
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
 use image::{DynamicImage, GenericImage};
@@ -35,6 +33,7 @@ use crate::{
     config::{McatConfig, Theme},
     markdown_viewer,
 };
+pub use math::{is_latex_math, math_to_styled_svg};
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub enum McatKind {
