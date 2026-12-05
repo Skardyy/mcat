@@ -442,6 +442,24 @@ impl ProcessingContext {
     }
 
     fn escape_unknown_elements(&self, markdown: &str) -> String {
+        // regex crate has no backreferences, dont judge me
+        let fences = ["`", "~"]
+            .iter()
+            .flat_map(|c| (3..=16).rev().map(|n| c.repeat(n)))
+            .map(|f| format!(r"{f}.*?^[ \t>]*{f}"))
+            .join("|");
+        // 3+ backticks or tildes from the start of a line
+        let fence = format!(r"^[ \t>]*(?:{fences})");
+        // 1 to 3 backticks anywhere, on one line
+        let inline = r"(?-s:```.+?```|``.+?``|`[^`\n]+`)";
+        let code_regex = Regex::new(&format!("(?ms){fence}|{inline}")).unwrap();
+
+        // escape `&` in code first, since next escape uses `&`, dont reorder
+        let markdown = code_regex.replace_all(markdown, |caps: &regex::Captures| {
+            caps[0].replace('&', "&amp;")
+        });
+
+        // escape all tags
         let escaped = markdown.replace('<', "&lt;").replace('>', "&gt;");
 
         // unescape known tags
@@ -452,7 +470,6 @@ impl ProcessingContext {
             .collect::<Vec<_>>()
             .join("|");
         let tag_regex = Regex::new(&format!(r"(?s)&lt;(/?(?:{}))\b.*?&gt;", known_tags)).unwrap();
-
         let markdown = tag_regex.replace_all(&escaped, |caps: &regex::Captures| {
             caps.get(0)
                 .unwrap()
@@ -461,17 +478,11 @@ impl ProcessingContext {
                 .replace("&gt;", ">")
         });
 
-        let triple_regex = Regex::new(r"```([\s\S]*?)```").unwrap();
-        let single_regex = Regex::new(r"`([^`\n]+)`").unwrap();
+        // escape all tags in code
+        let markdown = code_regex.replace_all(&markdown, |caps: &regex::Captures| {
+            caps[0].replace('<', "&lt;").replace('>', "&gt;")
+        });
 
-        let markdown = triple_regex.replace_all(&markdown, |caps: &regex::Captures| {
-            let inner = caps[1].replace('<', "&lt;").replace('>', "&gt;");
-            format!("```{}```", inner)
-        });
-        let markdown = single_regex.replace_all(&markdown, |caps: &regex::Captures| {
-            let inner = caps[1].replace('<', "&lt;").replace('>', "&gt;");
-            format!("`{}`", inner)
-        });
         markdown.to_string()
     }
 }
@@ -760,5 +771,36 @@ mod tests {
         assert_eq!(collapse_blanks("a\n\nb"), "a\n\nb");
         assert_eq!(collapse_blanks("a\nb"), "a\nb");
         assert_eq!(collapse_blanks("a\n  \n  \n  \nb"), "a\n\nb");
+    }
+
+    #[test]
+    fn test_html_in_code_is_not_consumed() {
+        // fences of 3 and above, and 2 ticks
+        for md in [
+            "```py\na = \"```\"\nb = \"</div>\"\n```",
+            "````py\n```\n</div>\n```\n````",
+            "``````\n````\n</div>\n````\n``````",
+            "`````````\n``````\n</div>\n``````\n`````````",
+            "~~~html\n</div>\n~~~",
+            "~~~~\n~~~\n</div>\n~~~\n~~~~",
+            "``a ` </div>``",
+        ] {
+            let out = process(md);
+            assert!(out.contains("</div>"), "{md:?} -> {out:?}");
+        }
+
+        // `<`, `>` and `&` come out exactly as written
+        for code in [
+            "`a < b > c`",
+            "`&lt; &regex`",
+            "``a ` &lt;``",
+            "```\nVec<u8> && x\n```",
+        ] {
+            assert_eq!(process(code), code);
+        }
+
+        // backticks in the middle of a line don't open a fence
+        let out = process("a = \"```\"\n\n<b>real</b>\n\na = \"```\"");
+        assert!(out.contains("**real**"), "{out:?}");
     }
 }
