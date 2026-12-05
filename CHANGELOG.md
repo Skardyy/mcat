@@ -1,5 +1,15 @@
-## V0.6.10 (SRC)
+## V0.7.0 (SRC)
 
+- BREAKING: removed `--style-html` / `MCAT_STYLE_HTML`, html output is now always styled
+- feat(core): render latex math natively, no tectonic or pdflatex needed for formulas
+- feat(core): show latex math files as an image by default
+- feat(markdown_viewer): add latex math support, both block and inline
+- feat(markdown_viewer): render math in html output too
+- feat(markdown_viewer): in 1 row mode, keep math and mermaid blocks as source when they'd be unreadable
+- feat(lsix): add latex math support
+- fix(core): svg with transparency got more dim then it should
+- fix(core): compiling latex from stdin failed with pdflatex
+- fix(markdown_viewer): mermaid blocks stay as code when images are off
 - feat(markdown_viewer): inherit the syntax ext for files without ext/txt (#122)
 - perf(markdown_viewer): return the image_preprocessor early if urls is empty
 - feat(core): init font db for svg_to_image only once and only if the svg contains text
