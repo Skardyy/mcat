@@ -127,8 +127,7 @@ pub fn math_to_image(
     // if height is only a single row, render as compact, more readable
     let compact = needs_resize && !is_ascii && max_height <= cell_height.ceil() as u32;
     let (style, fit_height) = match compact {
-        // round down just incase, so it won't take another row
-        true => (MathStyle::Text, cell_height.floor() as u32 - 1),
+        true => (MathStyle::Text, line_height(wininfo)),
         false => (MathStyle::Display, max_height),
     };
 

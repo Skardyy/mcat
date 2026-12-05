@@ -162,7 +162,11 @@ fn input_path(file: &McatFile, suffix: &str) -> Result<(PathBuf, Option<NamedTem
     if let Some(path) = &file.path {
         return Ok((path.clone(), None));
     }
-    let temp = NamedTempFile::with_suffix(suffix)?;
+    // latex refuses to write next to hidden files, have to put prefix
+    let temp = tempfile::Builder::new()
+        .prefix("mcat")
+        .suffix(suffix)
+        .tempfile()?;
     fs::write(temp.path(), &file.bytes)?;
     Ok((temp.path().to_path_buf(), Some(temp)))
 }
