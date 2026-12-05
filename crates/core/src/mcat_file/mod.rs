@@ -1,0 +1,483 @@
+mod html;
+mod icon;
+mod math;
+mod pdf;
+mod svg;
+mod video;
+
+pub use math::{is_latex_math, math_to_image};
+
+use anyhow::{Context, Result};
+use flate2::read::GzDecoder;
+use image::DynamicImage;
+use infer::{
+    app::is_exe,
+    archive::is_pdf,
+    image::{is_gif, is_jxl},
+};
+use lzma_rust2::XzReader;
+use markdownify::MarkdownifyInput;
+use rasteroid::{RasterEncoder, image_extended::InlineImage};
+use std::{
+    fs,
+    io::{Cursor, Read},
+    path::{Path, PathBuf},
+};
+use tracing::{debug, info};
+
+use self::html::html_to_image;
+use self::icon::{exe_to_image, lnk_to_image, url_to_image};
+use self::math::math_to_svg;
+use self::pdf::{pdf_to_album, pdf_to_image, tex_to_pdf, typst_to_pdf};
+use self::svg::{is_mermaid, is_svg, mermaid_to_svg, svg_to_image};
+use self::video::{is_video, spawn_frames};
+use crate::{
+    config::{McatConfig, Theme},
+    markdown_viewer,
+};
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub enum McatKind {
+    #[default]
+    PreMarkdown, // is the most common ones, just something that is passed into markdownify
+    Markdown,
+    Html,
+
+    Video,
+    Gif, // have different logic on iterm
+
+    Image,
+    Mermaid,
+    Svg, // svg is handled manually, since its not supported by the image crate
+    JpegXL,
+
+    Url,
+    Exe,
+    Lnk,
+
+    // has some manual handling
+    Pdf,
+    Tex,
+    Typst,
+}
+
+impl McatKind {
+    pub fn detect(bytes: Option<&[u8]>, ext: Option<&str>) -> Option<Self> {
+        let ext = ext.unwrap_or("").to_lowercase();
+        let ext = ext.as_str();
+
+        // doesn't go well into our map
+        if ext == "mmd"
+            && let Some(b) = bytes
+            && is_mermaid(b)
+        {
+            return Some(Self::Mermaid);
+        }
+
+        let handlers: &[(Checker, &[&str], McatKind)] = &[
+            (is_pdf, &["pdf"], Self::Pdf),
+            (is_gif, &["gif"], Self::Gif), // gif most be before video check.
+            (
+                |b| image::guess_format(b).is_ok(),
+                &[
+                    "png", "jpg", "jpeg", "webp", "tiff", "tif", "bmp", "ico", "avif", "exr",
+                    "qoi", "hdr", "dds", "farbfeld", "pnm", "pbm", "pgm", "ppm", "pam", "tga",
+                    "pcx",
+                ],
+                Self::Image,
+            ),
+            (
+                is_video,
+                &[
+                    "mp4", "webm", "mkv", "mov", "avi", "wmv", "flv", "mpeg", "ogg", "m4v",
+                ],
+                Self::Video,
+            ),
+            (is_exe, &["exe"], Self::Exe),
+            (is_jxl, &["jxl"], Self::JpegXL),
+            (is_svg, &["svg"], Self::Svg),
+            (|_| false, &["mermaid"], Self::Mermaid),
+            (|_| false, &["html", "htm"], Self::Html),
+            (
+                // markdown exts need to be synced with markdownfiy.
+                |_| false,
+                &[
+                    "md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdx", "mdc", "qmd", "rmd",
+                    "mmd",
+                ],
+                Self::Markdown,
+            ),
+            (|_| false, &["tex"], Self::Tex),
+            (|_| false, &["typ"], Self::Typst),
+            (|_| false, &["lnk"], Self::Lnk),
+            (|_| false, &["url"], Self::Url),
+        ];
+
+        // 2 pass to make content beat ext.
+        handlers
+            .iter()
+            .find(|(check, _, _)| bytes.map(check).unwrap_or(false))
+            .or_else(|| handlers.iter().find(|(_, exts, _)| exts.contains(&ext)))
+            .map(|(_, _, kind)| kind.clone())
+    }
+
+    pub fn from_ext(ext: &str) -> Option<Self> {
+        Self::detect(None, Some(ext))
+    }
+
+    pub fn from_mime(mime: &str) -> Option<Self> {
+        let mime = mime.split(';').next()?.trim();
+        match mime {
+            "image/gif" => Some(Self::Gif),
+            "image/svg+xml" => Some(Self::Svg),
+            "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/tiff"
+            | "image/bmp"
+            | "image/x-icon"
+            | "image/vnd.microsoft.icon"
+            | "image/avif"
+            | "image/vnd.radiance"
+            | "image/x-exr"
+            | "image/qoi"
+            | "image/x-portable-anymap"
+            | "image/farbfeld"
+            | "image/vnd.ms-dds" => Some(Self::Image),
+            "video/mp4" | "video/webm" | "video/matroska" | "video/quicktime" | "video/avi"
+            | "video/x-msvideo" | "video/x-ms-wmv" | "video/x-flv" | "video/mpeg" | "video/ogg"
+            | "video/3gpp" | "video/x-m4v" => Some(Self::Video),
+            "application/pdf" => Some(Self::Pdf),
+            "text/x-tex" => Some(Self::Tex),
+            "text/html" => Some(Self::Html),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "application/vnd.ms-excel"
+            | "application/vnd.oasis.opendocument.text"
+            | "application/vnd.oasis.opendocument.presentation"
+            | "application/vnd.oasis.opendocument.spreadsheet"
+            | "application/zip"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-xz"
+            | "application/json"
+            | "application/x-yaml" => Some(Self::PreMarkdown),
+            _ if mime.starts_with("text/") => Some(Self::PreMarkdown),
+            _ => None,
+        }
+    }
+}
+
+type Checker = fn(&[u8]) -> bool;
+
+pub struct McatFile {
+    pub bytes: Vec<u8>,
+
+    pub kind: McatKind,
+
+    pub path: Option<PathBuf>,
+    pub ext: Option<String>,
+    pub id: Option<String>,
+}
+
+impl McatFile {
+    pub fn from_path(path: impl AsRef<Path>, decompress: bool) -> Result<Self> {
+        let path = path.as_ref();
+        let pathbuf = path.to_path_buf();
+        let ext = path.extension().map(|v| v.to_string_lossy().to_string());
+        let bytes = fs::read(path)?;
+
+        let s = Self::from_bytes(bytes, Some(pathbuf), ext, None, decompress)?;
+        info!(path = %path.display(), kind = ?s.kind, "loaded file");
+        Ok(s)
+    }
+
+    pub fn from_image(img: DynamicImage, path: Option<PathBuf>, id: Option<String>) -> Self {
+        let mut buf = Vec::new();
+        img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Pnm)
+            .expect("PAM encode should never fail");
+        Self {
+            bytes: buf,
+            kind: McatKind::Image,
+            path,
+            ext: None,
+            id,
+        }
+    }
+
+    pub fn from_bytes(
+        bytes: Vec<u8>,
+        path: Option<PathBuf>,
+        ext: Option<String>,
+        id: Option<String>,
+        decompress: bool,
+    ) -> Result<Self> {
+        let bytes: Vec<u8> = if decompress && infer::archive::is_gz(&bytes) {
+            let mut decoder = GzDecoder::new(bytes.as_slice());
+            let mut out = Vec::new();
+            decoder.read_to_end(&mut out)?;
+            out
+        } else if decompress && infer::archive::is_xz(&bytes) {
+            let mut decoder = XzReader::new(bytes.as_slice(), true);
+            let mut out = Vec::new();
+            decoder.read_to_end(&mut out)?;
+            out
+        } else {
+            bytes
+        };
+        let kind = McatKind::detect(Some(&bytes), ext.as_deref()).unwrap_or_default();
+
+        Ok(Self {
+            bytes,
+            kind,
+            path,
+            ext,
+            id,
+        })
+    }
+
+    pub fn to_html(&self, theme_for_style: Option<Theme>, inline_images: bool) -> Result<String> {
+        let md = self.to_markdown_input(inline_images)?.convert()?;
+        let should_style = theme_for_style.is_some();
+        let html =
+            markdown_viewer::md_to_html(&md, &theme_for_style.unwrap_or_default(), should_style);
+
+        Ok(html)
+    }
+
+    pub fn to_svg(&self, theme: &Theme) -> Result<String> {
+        match self.kind {
+            McatKind::Mermaid => mermaid_to_svg(str::from_utf8(&self.bytes)?, theme),
+            McatKind::Tex if is_latex_math(&self.bytes) => {
+                math_to_svg(str::from_utf8(&self.bytes)?, theme)
+            }
+            McatKind::Video
+            | McatKind::Gif
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Pdf
+            | McatKind::Exe
+            | McatKind::JpegXL
+            | McatKind::Lnk
+            | McatKind::Tex
+            | McatKind::Typst
+            | McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Url => anyhow::bail!("cannot turn {:?} into svg", self.kind),
+        }
+    }
+
+    pub fn to_image(&self, config: &McatConfig, pad: bool, resize: bool) -> Result<DynamicImage> {
+        debug!(kind = ?self.kind, pad, resize, "converting to image");
+        let wininfo = config
+            .wininfo
+            .as_ref()
+            .context("this is likely a bug, tried to convert to image and wininfo is None")?;
+        let width: Option<&str> = Some(&config.img_width);
+        let height: Option<&str> = Some(&config.img_height);
+        let is_ascii = config
+            .encoder
+            .map(|v| v == RasterEncoder::Ascii)
+            .unwrap_or(false);
+
+        let img: DynamicImage = match self.kind {
+            McatKind::PreMarkdown | McatKind::Markdown => {
+                let theme = config.theme.clone();
+                let html = self.to_html(Some(theme), config.inline_images_in_md)?;
+                let file = McatFile::from_bytes(
+                    html.into_bytes(),
+                    self.path.clone(),
+                    Some("html".to_owned()),
+                    self.id.clone(),
+                    true,
+                )?;
+                html_to_image(&file)?
+            }
+            McatKind::Mermaid => {
+                let svg = self.to_svg(&config.theme)?;
+                svg_to_image(
+                    svg.as_bytes(),
+                    wininfo,
+                    width,
+                    height,
+                    is_ascii,
+                    pad,
+                    resize,
+                )?
+            }
+            McatKind::Html => html_to_image(self)?,
+            McatKind::Video => anyhow::bail!(
+                "Cannot turn video format to image, this is most likely a bug and should not reach here."
+            ),
+            McatKind::Gif => image::load_from_memory(&self.bytes)?,
+            McatKind::Image => image::load_from_memory(&self.bytes)?,
+            McatKind::Svg => {
+                return svg_to_image(&self.bytes, wininfo, width, height, is_ascii, pad, resize);
+            }
+            McatKind::Url => url_to_image(&self.bytes)?,
+            McatKind::Exe => exe_to_image(&self.bytes)?,
+            McatKind::Lnk => lnk_to_image(&self.bytes)?,
+            McatKind::Pdf => pdf_to_image(&self.bytes, 0)?,
+            McatKind::Tex if is_latex_math(&self.bytes) => {
+                return math_to_image(
+                    &self.bytes,
+                    &config.theme,
+                    wininfo,
+                    width,
+                    height,
+                    is_ascii,
+                    pad,
+                    resize,
+                );
+            }
+            McatKind::Tex => return tex_to_pdf(self)?.to_image(config, pad, resize),
+            McatKind::Typst => return typst_to_pdf(self)?.to_image(config, pad, resize),
+            McatKind::JpegXL => {
+                let decoder =
+                    jxl_oxide::integration::JxlDecoder::new(Cursor::new(self.bytes.clone()))?;
+                image::DynamicImage::from_decoder(decoder)?
+            }
+        };
+
+        if resize {
+            Ok(img.resize_plus(wininfo, width, height, is_ascii, pad)?)
+        } else {
+            Ok(img)
+        }
+    }
+
+    /// turns whatever can't be rendered into markdown into an image
+    pub fn into_markdown_friendly(self, config: &McatConfig) -> Result<Self> {
+        match self.kind {
+            McatKind::PreMarkdown | McatKind::Markdown | McatKind::Html | McatKind::Image => {
+                Ok(self)
+            }
+            McatKind::Video => anyhow::bail!("videos can't be turned into markdown"),
+            McatKind::Gif
+            | McatKind::Svg
+            | McatKind::Exe
+            | McatKind::Lnk
+            | McatKind::Pdf
+            | McatKind::Tex
+            | McatKind::Url
+            | McatKind::JpegXL
+            | McatKind::Mermaid
+            | McatKind::Typst => {
+                let img = self.to_image(config, false, true)?;
+                Ok(Self::from_image(img, self.path, self.id))
+            }
+        }
+    }
+
+    pub fn is_animated(&self) -> bool {
+        match self.kind {
+            McatKind::Video | McatKind::Gif => true,
+            McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Url
+            | McatKind::Exe
+            | McatKind::Lnk
+            | McatKind::Pdf
+            | McatKind::Tex
+            | McatKind::Typst
+            | McatKind::JpegXL
+            | McatKind::Mermaid => false,
+        }
+    }
+
+    /// would it be better to render it as an image then markdown
+    pub fn is_more_readable_inline(&self, encoder: RasterEncoder) -> bool {
+        match self.kind {
+            McatKind::Video
+            | McatKind::Gif
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Pdf
+            | McatKind::Exe
+            | McatKind::JpegXL
+            | McatKind::Lnk => true,
+            McatKind::Mermaid => encoder != RasterEncoder::Ascii,
+            McatKind::Tex => encoder != RasterEncoder::Ascii && is_latex_math(&self.bytes),
+            McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Url
+            | McatKind::Typst => false,
+        }
+    }
+
+    /// is this file cheap to render into an image
+    pub fn has_cheap_thumbnail(&self) -> bool {
+        match self.kind {
+            McatKind::Gif
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Url
+            | McatKind::Exe
+            | McatKind::Pdf
+            | McatKind::JpegXL
+            | McatKind::Mermaid
+            | McatKind::Lnk => true,
+            McatKind::Tex => is_latex_math(&self.bytes),
+            McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Video
+            | McatKind::Typst => false,
+        }
+    }
+
+    pub fn to_markdown_input(&self, inline_images: bool) -> Result<MarkdownifyInput> {
+        let mut input = MarkdownifyInput::from_bytes(
+            self.bytes.clone(),
+            self.path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        )?;
+        input.allow_inline_images = inline_images;
+        input.path = self.path.clone();
+        input.ext = self.ext.clone();
+        input.id = self.id.clone().unwrap_or_default();
+
+        Ok(input)
+    }
+
+    pub fn to_album(&self, config: &McatConfig) -> Result<Vec<DynamicImage>> {
+        match self.kind {
+            McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Gif
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Url
+            | McatKind::Exe
+            | McatKind::JpegXL
+            | McatKind::Mermaid
+            | McatKind::Lnk => {
+                let img = self.to_image(config, false, false)?;
+                Ok(vec![img])
+            }
+            McatKind::Pdf => pdf_to_album(&self.bytes),
+            McatKind::Tex if is_latex_math(&self.bytes) => {
+                Ok(vec![self.to_image(config, false, false)?])
+            }
+            McatKind::Tex => tex_to_pdf(self)?.to_album(config),
+            McatKind::Typst => typst_to_pdf(self)?.to_album(config),
+            McatKind::Video => anyhow::bail!("interactive mode isn't supported with videos"),
+        }
+    }
+
+    pub fn to_frames(
+        &self,
+        enc: RasterEncoder,
+    ) -> Result<(Box<dyn Iterator<Item = rasteroid::VideoFrame>>, u32, u32)> {
+        spawn_frames(self, enc, None)
+    }
+}
