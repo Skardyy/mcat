@@ -18,7 +18,7 @@ use crate::{
 };
 
 use super::{
-    image_preprocessor::ImagePreprocessor,
+    image_preprocessor::{ImagePreprocessor, math_key},
     utils::{
         format_code_box, format_code_full, format_code_simple, format_tb, wrap_char_based,
         wrap_highlighted_line,
@@ -159,6 +159,10 @@ fn render_math<'a>(node: &'a AstNode<'a>, ctx: &mut AnsiContext) -> String {
     else {
         panic!()
     };
+
+    if display_math && let Some(img) = ctx.image_preprocessor.mapper.get(&math_key(literal)) {
+        return img.placeholder.clone();
+    }
 
     let out = prettify_latex(literal.trim(), ctx);
 
@@ -366,6 +370,12 @@ fn render_code_block<'a>(node: &'a AstNode<'a>, ctx: &mut AnsiContext) -> String
     } else {
         &node_code_block.info
     };
+
+    if info.trim() == "math"
+        && let Some(img) = ctx.image_preprocessor.mapper.get(&math_key(literal))
+    {
+        return img.placeholder.clone();
+    }
 
     if info == "file-tree" {
         render_file_tree(literal, ctx)

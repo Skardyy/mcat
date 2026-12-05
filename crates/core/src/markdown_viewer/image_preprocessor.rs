@@ -21,7 +21,7 @@ use regex::Regex;
 
 use tracing::{info, warn};
 
-use crate::mcat_file::McatFile;
+use crate::mcat_file::{McatFile, math_to_image};
 use crate::prompter::RUNTIME;
 use crate::{
     config::{McatConfig, MdImageMode},
@@ -69,6 +69,15 @@ fn handle_local_image(path: &str, markdown_file_dir: Option<&Path>) -> Result<Mc
     anyhow::bail!("Local image file not found: {}", path)
 }
 
+enum Source {
+    File(McatFile),
+    Math(String),
+}
+
+pub fn math_key(literal: &str) -> String {
+    format!("math:{}", literal.trim())
+}
+
 pub struct ImagePreprocessor {
     pub mapper: HashMap<String, ImageElement>,
 }
@@ -104,7 +113,12 @@ impl ImagePreprocessor {
                 RasterEncoder::Ascii => &MdImageMode::None,
             }
         };
+
+        let mut formulas = Vec::new();
+        extract_formulas(node, &mut formulas);
+
         info!(
+            formula_count = formulas.len(),
             image_count = urls.len(),
             ?render_mode,
             "preprocessing markdown images"
@@ -117,14 +131,26 @@ impl ImagePreprocessor {
             },
         };
 
-        if render_mode == &MdImageMode::None || urls.is_empty() {
+        if render_mode == &MdImageMode::None || (urls.is_empty() && formulas.is_empty()) {
             return Ok(ImagePreprocessor {
                 mapper: HashMap::new(),
             });
         }
 
-        let (tx, rx) = std::sync::mpsc::channel::<(usize, ImageUrl, McatFile)>();
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, ImageUrl, Source)>();
 
+        // send math formulas into workers
+        for (i, formula) in formulas.into_iter().enumerate() {
+            let url = ImageUrl {
+                base_url: formula.clone(),
+                original_url: math_key(&formula),
+                width: None,
+                height: None,
+            };
+            let _ = tx.send((urls.len() + i, url, Source::Math(formula)));
+        }
+
+        // fetch and send urls into workers
         let fetcher = {
             let bar = conf.bar.clone();
             let markdown_dir = markdown_dir.map(|p| p.to_path_buf());
@@ -154,7 +180,7 @@ impl ImagePreprocessor {
                                 };
 
                                 if let Some(tmp) = tmp {
-                                    let _ = tx.send((i, url, tmp));
+                                    let _ = tx.send((i, url, Source::File(tmp)));
                                 }
                             }
                         })
@@ -166,14 +192,28 @@ impl ImagePreprocessor {
         let mapper: HashMap<String, ImageElement> = rx
             .into_iter()
             .par_bridge()
-            .filter_map(|(i, url, tmp)| {
-                let img = match tmp.to_image(conf, false, false) {
-                    Ok(img) => img,
-                    Err(e) => {
-                        warn!(url = %url.base_url, error = %e, "failed to convert image");
-                        return None;
+            .filter_map(|(i, url, source)| {
+                let is_math = matches!(source, Source::Math(_));
+                let img = match source {
+                    Source::File(f) => f.to_image(conf, false, false),
+                    Source::Math(m) => {
+                        // in `small` mode everything has to fit in 1 row
+                        let small = render_mode == &MdImageMode::Small;
+                        let height = small.then_some("1c");
+                        math_to_image(
+                            m.as_bytes(),
+                            &conf.theme,
+                            wininfo,
+                            None,
+                            height,
+                            false,
+                            false,
+                            small,
+                        )
                     }
-                };
+                }
+                .inspect_err(|e| warn!(url = %url.base_url, error = %e, "failed to convert image"))
+                .ok()?;
 
                 let (width, height) = img.dimensions();
                 let width = url.width.unwrap_or(width);
@@ -198,14 +238,16 @@ impl ImagePreprocessor {
                     &format!("{height}px")
                 };
 
-                let img =
-                    match img.resize_plus(wininfo, Some(width_fm), Some(height_fm), false, false) {
-                        Ok(img) => img,
-                        Err(e) => {
-                            warn!(url = %url.base_url, error = %e, "failed to resize image");
-                            return None;
-                        }
-                    };
+                let img = if is_math {
+                    // formulas are already sized to the cells
+                    img
+                } else {
+                    img.resize_plus(wininfo, Some(width_fm), Some(height_fm), false, false)
+                        .inspect_err(
+                            |e| warn!(url = %url.base_url, error = %e, "failed to resize image"),
+                        )
+                        .ok()?
+                };
 
                 let mut buffer = Vec::new();
                 if let Err(e) = encoder.encode_image(&img, &mut buffer, wininfo, None, None) {
@@ -337,6 +379,19 @@ fn extract_image_urls<'a>(node: &'a AstNode<'a>, wininfo: &Wininfo, urls: &mut V
 
     for child in node.children() {
         extract_image_urls(child, wininfo, urls);
+    }
+}
+
+fn extract_formulas<'a>(node: &'a AstNode<'a>, formulas: &mut Vec<String>) {
+    for node in node.descendants() {
+        let formula = match &node.data.borrow().value {
+            NodeValue::Math(m) if m.display_math => m.literal.trim().to_owned(),
+            NodeValue::CodeBlock(c) if c.info.trim() == "math" => c.literal.trim().to_owned(),
+            _ => continue,
+        };
+        if !formulas.contains(&formula) {
+            formulas.push(formula);
+        }
     }
 }
 

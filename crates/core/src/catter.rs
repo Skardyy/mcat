@@ -91,7 +91,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
     let output = match config.output.clone() {
         Some(v) => Some(v),
         None => mcat_file
-            .is_more_readable_inline()
+            .is_more_readable_inline(encoder)
             .then_some(OutputFormat::Inline),
     };
 

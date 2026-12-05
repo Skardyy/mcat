@@ -496,7 +496,11 @@ pub fn resolve_syntax<'a>(ctx: &'a AnsiContext, lang: &str, code: &str) -> &'a S
         .iter()
         .find(|(ext, _)| *ext == key)
         .and_then(|(_, syn)| ctx.ps.find_syntax_by_token(syn))
-        .or_else(|| ctx.ps.find_syntax_by_token(lang))
+        .or_else(|| {
+            // no syntax is called math, but its content should be latex
+            let token = if key == "math" { "tex" } else { lang };
+            ctx.ps.find_syntax_by_token(token)
+        })
         .or_else(|| {
             code.lines()
                 .next()

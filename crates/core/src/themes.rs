@@ -52,6 +52,12 @@ pub struct ThemeColor {
     pub fg: String,
 }
 
+impl ThemeColor {
+    pub fn rgb(&self) -> (u8, u8, u8) {
+        (self.color.r, self.color.g, self.color.b)
+    }
+}
+
 impl From<&str> for ThemeColor {
     fn from(hex_color: &str) -> Self {
         let color = hex_to_rgba(hex_color);

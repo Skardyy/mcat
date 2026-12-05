@@ -41,6 +41,10 @@ jxl-oxide = { version = "0.12.6", features = ["image"] }
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 pelite = { version = "0.10.0", default-features = false, features = ["std"] }
 rayon = "1.12.0"
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-render = { version = "0.1.16", features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = [
   "rustls",

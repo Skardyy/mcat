@@ -183,3 +183,35 @@ fn stdin_md_with_color_always_flag_is_rendered_not_raw() {
         "expected ANSI escape sequences in colored output"
     );
 }
+
+fn render_tex(source: &str) -> String {
+    let mut file = Builder::new().suffix(".tex").tempfile().unwrap();
+    file.write_all(source.as_bytes()).unwrap();
+    let output = Command::cargo_bin("mcat")
+        .unwrap()
+        .args(["--kitty", "--color", "always"])
+        .arg(file.path())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn math_only_tex_is_rendered_as_image() {
+    for source in [
+        "$$a + b$$",
+        r"\[ a \]",
+        r"\begin{aligned} a &= b \end{aligned}",
+    ] {
+        assert!(render_tex(source).contains("\x1b_G"), "{source}");
+    }
+}
+
+#[test]
+fn other_tex_is_shown_as_source() {
+    for source in ["plain prose", "$$a$$ prose $$b$$", r"\section{prose} $x$"] {
+        assert!(render_tex(source).contains("prose"), "{source}");
+    }
+}

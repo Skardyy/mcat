@@ -16,6 +16,9 @@ use rasteroid::{
     image_extended::InlineImage,
     term_misc::{SizeDirection, Wininfo},
 };
+use ratex_layout::{LayoutOptions, layout, to_display_list};
+use ratex_render::{RenderOptions, render_to_png};
+use ratex_types::{Color as MathColor, MathStyle};
 use reqwest::Url;
 use resvg::{
     tiny_skia,
@@ -304,6 +307,18 @@ impl McatFile {
             McatKind::Exe => exe_to_image(&self.bytes)?,
             McatKind::Lnk => lnk_to_image(&self.bytes)?,
             McatKind::Pdf => pdf_to_image(&self.bytes, 0)?,
+            McatKind::Tex if is_latex_math(&self.bytes) => {
+                return math_to_image(
+                    &self.bytes,
+                    &config.theme,
+                    wininfo,
+                    width,
+                    height,
+                    is_ascii,
+                    pad,
+                    resize,
+                );
+            }
             McatKind::Tex => return self.tex_to_pdf()?.to_image(config, pad, resize),
             McatKind::Typst => return self.typst_to_pdf()?.to_image(config, pad, resize),
             McatKind::JpegXL => {
@@ -363,7 +378,7 @@ impl McatFile {
     }
 
     /// would it be better to render it as an image then markdown
-    pub fn is_more_readable_inline(&self) -> bool {
+    pub fn is_more_readable_inline(&self, encoder: RasterEncoder) -> bool {
         match self.kind {
             McatKind::Video
             | McatKind::Gif
@@ -372,13 +387,13 @@ impl McatFile {
             | McatKind::Pdf
             | McatKind::Exe
             | McatKind::JpegXL
-            | McatKind::Mermaid
             | McatKind::Lnk => true,
+            McatKind::Mermaid => encoder != RasterEncoder::Ascii,
+            McatKind::Tex => encoder != RasterEncoder::Ascii && is_latex_math(&self.bytes),
             McatKind::PreMarkdown
             | McatKind::Markdown
             | McatKind::Html
             | McatKind::Url
-            | McatKind::Tex
             | McatKind::Typst => false,
         }
     }
@@ -395,11 +410,11 @@ impl McatFile {
             | McatKind::JpegXL
             | McatKind::Mermaid
             | McatKind::Lnk => true,
+            McatKind::Tex => is_latex_math(&self.bytes),
             McatKind::PreMarkdown
             | McatKind::Markdown
             | McatKind::Html
             | McatKind::Video
-            | McatKind::Tex
             | McatKind::Typst => false,
         }
     }
@@ -437,6 +452,9 @@ impl McatFile {
                 Ok(vec![img])
             }
             McatKind::Pdf => pdf_to_album(&self.bytes),
+            McatKind::Tex if is_latex_math(&self.bytes) => {
+                Ok(vec![self.to_image(config, false, false)?])
+            }
             McatKind::Tex => self.tex_to_pdf()?.to_album(config),
             McatKind::Typst => self.typst_to_pdf()?.to_album(config),
             McatKind::Video => anyhow::bail!("interactive mode isn't supported with videos"),
@@ -815,6 +833,110 @@ fn pdf_to_album(bytes: &[u8]) -> Result<Vec<DynamicImage>> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn math_to_image(
+    bytes: &[u8],
+    theme: &Theme,
+    wininfo: &Wininfo,
+    width: Option<&str>,
+    height: Option<&str>,
+    is_ascii: bool,
+    pad: bool,
+    needs_resize: bool,
+) -> Result<DynamicImage> {
+    let src = str::from_utf8(bytes)?.trim();
+    // ratex doesn't want the delimiters
+    let math = MATH_DELIMITERS
+        .iter()
+        .find_map(|(open, close)| src.strip_prefix(open)?.strip_suffix(close))
+        .unwrap_or(src);
+
+    let max_width = match width {
+        Some(w) if needs_resize => match is_ascii {
+            true => wininfo.dim_to_cells(w, SizeDirection::Width)?,
+            false => wininfo.dim_to_px(w, SizeDirection::Width)?,
+        },
+        _ => wininfo.spx_width as u32,
+    };
+    let max_height = match height {
+        Some(h) if needs_resize => match is_ascii {
+            true => wininfo.dim_to_cells(h, SizeDirection::Height)? * 2,
+            false => wininfo.dim_to_px(h, SizeDirection::Height)?,
+        },
+        _ => wininfo.spx_height as u32,
+    };
+    let cell_height = wininfo.spx_height as f32 / wininfo.sc_height.max(1) as f32;
+    let row = cell_height.ceil() as u32;
+    // if height is more then a single row, render as compact, more readable
+    let compact = needs_resize && !is_ascii && max_height <= row;
+
+    let (r, g, b) = theme.to_custom().foreground.rgb();
+    let channel = |c: u8| c as f32 / 255.0;
+    let layout_options = LayoutOptions {
+        style: if compact {
+            MathStyle::Text
+        } else {
+            MathStyle::Display
+        },
+        color: MathColor::new(channel(r), channel(g), channel(b), 1.0),
+        ..Default::default()
+    };
+    let ast =
+        ratex_parser::parse(math).map_err(|e| anyhow::anyhow!("failed to parse math: {e}"))?;
+    let list = to_display_list(&layout(&ast, &layout_options));
+
+    // the size
+    let font_size = cell_height * 0.75;
+    let padding = if compact { 1.0 } else { cell_height * 0.05 };
+    let src_width = list.width as f32 * font_size + padding * 2.0;
+    let src_height = (list.height + list.depth) as f32 * font_size + padding * 2.0;
+
+    // a slightly tall one is still readable when shrunk to the row, past that it isn't
+    if compact && src_height > cell_height * 1.25 {
+        anyhow::bail!("formula is too tall for a single row");
+    }
+
+    let fit_height = match compact {
+        // round down just incase, so it won't take another row
+        true => cell_height.floor() - 1.0,
+        false => max_height as f32,
+    };
+    let scale = (max_width as f32 / src_width)
+        .min(fit_height / src_height)
+        .min(1.0);
+
+    let render_options = RenderOptions {
+        font_size: font_size * scale,
+        padding: padding * scale,
+        background_color: MathColor::new(0.0, 0.0, 0.0, 0.0),
+        ..Default::default()
+    };
+    let png = render_to_png(&list, &render_options)
+        .map_err(|e| anyhow::anyhow!("failed to render math: {e}"))?;
+    let img = image::load_from_memory(&png)?;
+
+    // pad the x and y to whole terminal cells, so resize later won't strech the image
+    let cell_width = wininfo.spx_width as f32 / wininfo.sc_width.max(1) as f32;
+    let whole_cells = |size: u32, cell: f32| ((size as f32 / cell).ceil() * cell) as u32;
+    let (canvas_width, canvas_height) = if pad {
+        (img.width().max(max_width), img.height().max(max_height))
+    } else if is_ascii {
+        // not possible in ascii
+        return Ok(img);
+    } else {
+        (
+            whole_cells(img.width(), cell_width),
+            whole_cells(img.height(), cell_height),
+        )
+    };
+
+    let mut canvas = DynamicImage::new_rgba8(canvas_width, canvas_height);
+    let x_offset = (canvas_width - img.width()) / 2;
+    let y_offset = (canvas_height - img.height()) / 2;
+    canvas.copy_from(&img, x_offset, y_offset)?;
+    Ok(canvas)
+}
+
 pub fn exe_to_image(bytes: &[u8]) -> Result<DynamicImage> {
     let pe = PeFile::from_bytes(bytes)?;
     let resources = pe.resources()?;
@@ -1020,4 +1142,31 @@ fn is_video(buf: &[u8]) -> bool {
         .0
         .iter()
         .any(|b| matches!(b, b"avis" | b"msf1"))
+}
+
+const MATH_DELIMITERS: [(&str, &str); 3] = [("$$", "$$"), (r"\[", r"\]"), ("$", "$")];
+
+pub fn is_latex_math(b: &[u8]) -> bool {
+    const ENVS: &[&str] = &[
+        "equation", "align", "aligned", "gather", "gathered", "matrix", "pmatrix", "bmatrix",
+        "vmatrix", "cases", "array", "split",
+    ];
+    let Ok(src) = str::from_utf8(b).map(str::trim) else {
+        return false;
+    };
+
+    // one pair of delimiters around everything
+    for (open, close) in MATH_DELIMITERS {
+        if let Some(inner) = src.strip_prefix(open).and_then(|v| v.strip_suffix(close)) {
+            return !inner.contains(close);
+        }
+    }
+
+    // or one math environment around everything
+    let Some((env, _)) = src.strip_prefix(r"\begin{").and_then(|v| v.split_once('}')) else {
+        return false;
+    };
+    let end = format!(r"\end{{{env}}}");
+    ENVS.contains(&env.trim_end_matches('*'))
+        && src.find(&end).is_some_and(|i| i + end.len() == src.len())
 }
