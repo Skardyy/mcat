@@ -253,3 +253,39 @@ fn html_embeds_mermaid_and_math() {
     let html = render_md(source, &["--output", "html"]);
     assert_eq!(html.matches("data:image/svg+xml").count(), 4);
 }
+
+#[test]
+fn svg_keeps_colors_of_transparent_pixels() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
+    let output = headless_mcat()
+        .args(["--output", "image"])
+        .write_stdin(svg)
+        .output()
+        .unwrap();
+
+    let img = image::load_from_memory(&output.stdout).unwrap().to_rgba8();
+    assert_eq!(img.get_pixel(5, 5).0, [255, 0, 0, 128]);
+}
+
+#[test]
+fn small_mermaid_math_renders_as_code_when_mdimage_small() {
+    let args = ["--kitty", "--md-image", "small"];
+
+    // the wide one is as tall as a fraction that doesn't fit, but its width makes up for it
+    for source in [
+        "$$x$$\n",
+        "$$\\dfrac{a}{b} + c + d + e + f + g + h + i + j + k + l + m$$\n",
+    ] {
+        let shown = render_md(source, &args);
+        assert!(shown.contains("\x1b_G"), "{source}");
+    }
+
+    for source in [
+        "$$\\dfrac{a}{b}$$\n",
+        "$$\\begin{pmatrix} 1 \\\\ 2 \\\\ 3 \\end{pmatrix}$$\n",
+        "```mermaid\ngraph TD\n  Start --> End\n```\n",
+    ] {
+        let shown = render_md(source, &args);
+        assert!(!shown.contains("\x1b_G"), "{source}");
+    }
+}

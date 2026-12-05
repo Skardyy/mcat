@@ -98,7 +98,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
     // converting
     match output {
         Some(OutputFormat::Html) => {
-            let html = mcat_file.to_html(Some(config.theme.clone()), config.inline_images_in_md)?;
+            let html = mcat_file.to_html(&config.theme, config.inline_images_in_md)?;
             out.write_all(html.as_bytes())?
         }
         Some(OutputFormat::Md) => {

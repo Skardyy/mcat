@@ -1,12 +1,16 @@
 use anyhow::Result;
-use image::{DynamicImage, GenericImage};
+use image::DynamicImage;
 use rasteroid::term_misc::Wininfo;
 use ratex_layout::{LayoutOptions, layout, to_display_list};
 use ratex_render::{RenderOptions, render_to_png};
 use ratex_svg::{SvgOptions, render_to_svg};
 use ratex_types::{Color as MathColor, DisplayList, MathStyle};
 
-use crate::config::Theme;
+use super::{LineImage, line_height};
+use crate::{
+    config::Theme,
+    mcat_file::{center_on, pad_to_cells},
+};
 
 const MATH_DELIMITERS: [(&str, &str); 3] = [("$$", "$$"), (r"\[", r"\]"), ("$", "$")];
 
@@ -44,6 +48,63 @@ pub fn math_to_svg(src: &str, theme: &Theme) -> Result<String> {
     Ok(render_to_svg(&list, &options))
 }
 
+/// draws a formula, shrinking only if it exceeds the max dimensions.
+/// also returns the size it has without shrinking
+fn draw_math(
+    bytes: &[u8],
+    theme: &Theme,
+    wininfo: &Wininfo,
+    style: MathStyle,
+    max_width: u32,
+    max_height: u32,
+) -> Result<(DynamicImage, (u32, u32))> {
+    let list = math_layout(str::from_utf8(bytes)?, theme, style)?;
+
+    // the size
+    let cell_height = wininfo.spx_height as f32 / wininfo.sc_height.max(1) as f32;
+    let font_size = cell_height * 0.75;
+    let padding = match style {
+        MathStyle::Text => 1.0,
+        _ => cell_height * 0.05,
+    };
+    let src_width = list.width as f32 * font_size + padding * 2.0;
+    let src_height = (list.height + list.depth) as f32 * font_size + padding * 2.0;
+    let scale = (max_width as f32 / src_width)
+        .min(max_height as f32 / src_height)
+        .min(1.0);
+
+    let render_options = RenderOptions {
+        font_size: font_size * scale,
+        padding: padding * scale,
+        background_color: MathColor::new(0.0, 0.0, 0.0, 0.0),
+        ..Default::default()
+    };
+    let png = render_to_png(&list, &render_options)
+        .map_err(|e| anyhow::anyhow!("failed to render math: {e}"))?;
+    let natural = (src_width.ceil() as u32, src_height.ceil() as u32);
+    Ok((image::load_from_memory(&png)?, natural))
+}
+
+pub fn math_to_line_image(
+    bytes: &[u8],
+    theme: &Theme,
+    wininfo: &Wininfo,
+    max_width: u32,
+) -> Result<LineImage> {
+    let (img, natural) = draw_math(
+        bytes,
+        theme,
+        wininfo,
+        MathStyle::Text,
+        max_width,
+        line_height(wininfo),
+    )?;
+    Ok(LineImage {
+        image: pad_to_cells(&img, wininfo)?,
+        natural,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn math_to_image(
     bytes: &[u8],
@@ -62,67 +123,29 @@ pub fn math_to_image(
         is_ascii,
     )?;
     let cell_height = wininfo.spx_height as f32 / wininfo.sc_height.max(1) as f32;
-    let row = cell_height.ceil() as u32;
-    // if height is more then a single row, render as compact, more readable
-    let compact = needs_resize && !is_ascii && max_height <= row;
 
-    let style = if compact {
-        MathStyle::Text
-    } else {
-        MathStyle::Display
-    };
-    let list = math_layout(str::from_utf8(bytes)?, theme, style)?;
-
-    // the size
-    let font_size = cell_height * 0.75;
-    let padding = if compact { 1.0 } else { cell_height * 0.05 };
-    let src_width = list.width as f32 * font_size + padding * 2.0;
-    let src_height = (list.height + list.depth) as f32 * font_size + padding * 2.0;
-
-    // a slightly tall one is still readable when shrunk to the row, past that it isn't
-    if compact && src_height > cell_height * 1.25 {
-        anyhow::bail!("formula is too tall for a single row");
-    }
-
-    let fit_height = match compact {
+    // if height is only a single row, render as compact, more readable
+    let compact = needs_resize && !is_ascii && max_height <= cell_height.ceil() as u32;
+    let (style, fit_height) = match compact {
         // round down just incase, so it won't take another row
-        true => cell_height.floor() - 1.0,
-        false => max_height as f32,
+        true => (MathStyle::Text, cell_height.floor() as u32 - 1),
+        false => (MathStyle::Display, max_height),
     };
-    let scale = (max_width as f32 / src_width)
-        .min(fit_height / src_height)
-        .min(1.0);
 
-    let render_options = RenderOptions {
-        font_size: font_size * scale,
-        padding: padding * scale,
-        background_color: MathColor::new(0.0, 0.0, 0.0, 0.0),
-        ..Default::default()
-    };
-    let png = render_to_png(&list, &render_options)
-        .map_err(|e| anyhow::anyhow!("failed to render math: {e}"))?;
-    let img = image::load_from_memory(&png)?;
+    let (img, _) = draw_math(bytes, theme, wininfo, style, max_width, fit_height)?;
 
-    // pad the x and y to whole terminal cells, so resize later won't strech the image
-    let cell_width = wininfo.spx_width as f32 / wininfo.sc_width.max(1) as f32;
-    let whole_cells = |size: u32, cell: f32| ((size as f32 / cell).ceil() * cell) as u32;
-    let (canvas_width, canvas_height) = if pad {
-        (img.width().max(max_width), img.height().max(max_height))
+    if pad {
+        center_on(
+            &img,
+            img.width().max(max_width),
+            img.height().max(max_height),
+        )
     } else if is_ascii {
         // not possible in ascii
-        return Ok(img);
+        Ok(img)
     } else {
-        (
-            whole_cells(img.width(), cell_width),
-            whole_cells(img.height(), cell_height),
-        )
-    };
-
-    let mut canvas = DynamicImage::new_rgba8(canvas_width, canvas_height);
-    let x_offset = (canvas_width - img.width()) / 2;
-    let y_offset = (canvas_height - img.height()) / 2;
-    canvas.copy_from(&img, x_offset, y_offset)?;
-    Ok(canvas)
+        pad_to_cells(&img, wininfo)
+    }
 }
 
 pub fn is_latex_math(b: &[u8]) -> bool {

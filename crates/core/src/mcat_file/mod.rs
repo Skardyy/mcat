@@ -5,11 +5,11 @@ mod pdf;
 mod svg;
 mod video;
 
-pub use math::{is_latex_math, math_to_image};
+pub use math::is_latex_math;
 
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
-use image::DynamicImage;
+use image::{DynamicImage, GenericImage};
 use infer::{
     app::is_exe,
     archive::is_pdf,
@@ -17,7 +17,7 @@ use infer::{
 };
 use lzma_rust2::XzReader;
 use markdownify::MarkdownifyInput;
-use rasteroid::{RasterEncoder, image_extended::InlineImage};
+use rasteroid::{RasterEncoder, image_extended::InlineImage, term_misc::Wininfo};
 use std::{
     fs,
     io::{Cursor, Read},
@@ -27,9 +27,9 @@ use tracing::{debug, info};
 
 use self::html::html_to_image;
 use self::icon::{exe_to_image, lnk_to_image, url_to_image};
-use self::math::math_to_svg;
+use self::math::{math_to_image, math_to_line_image, math_to_svg};
 use self::pdf::{pdf_to_album, pdf_to_image, tex_to_pdf, typst_to_pdf};
-use self::svg::{is_mermaid, is_svg, mermaid_to_svg, svg_to_image};
+use self::svg::{is_mermaid, is_svg, mermaid_to_svg, svg_to_image, svg_to_line_image};
 use self::video::{is_video, spawn_frames};
 use crate::{
     config::{McatConfig, Theme},
@@ -171,6 +171,13 @@ impl McatKind {
 
 type Checker = fn(&[u8]) -> bool;
 
+pub struct LineImage {
+    /// fitted into 1 row, padded to whole cells
+    pub image: DynamicImage,
+    /// the size before fitting
+    pub natural: (u32, u32),
+}
+
 pub struct McatFile {
     pub bytes: Vec<u8>,
 
@@ -237,11 +244,9 @@ impl McatFile {
         })
     }
 
-    pub fn to_html(&self, theme_for_style: Option<Theme>, inline_images: bool) -> Result<String> {
+    pub fn to_html(&self, theme: &Theme, inline_images: bool) -> Result<String> {
         let md = self.to_markdown_input(inline_images)?.convert()?;
-        let should_style = theme_for_style.is_some();
-        let html =
-            markdown_viewer::md_to_html(&md, &theme_for_style.unwrap_or_default(), should_style);
+        let html = markdown_viewer::md_to_html(&md, theme);
 
         Ok(html)
     }
@@ -269,6 +274,51 @@ impl McatFile {
         }
     }
 
+    /// the file fitted into 1 row, and into max_width if given (the screen's width otherwise)
+    pub fn to_line_image(&self, config: &McatConfig, max_width: Option<u32>) -> Result<LineImage> {
+        let wininfo = config
+            .wininfo
+            .as_ref()
+            .context("this is likely a bug, tried to convert to line image and wininfo is None")?;
+        let screen_width = wininfo.spx_width as u32;
+        let max_width = max_width.unwrap_or(screen_width).min(screen_width);
+
+        match self.kind {
+            McatKind::Mermaid => {
+                let svg = self.to_svg(&config.theme)?;
+                svg_to_line_image(svg.as_bytes(), wininfo, max_width)
+            }
+            McatKind::Tex if is_latex_math(&self.bytes) => {
+                math_to_line_image(&self.bytes, &config.theme, wininfo, max_width)
+            }
+            McatKind::Video
+            | McatKind::Gif
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Pdf
+            | McatKind::Exe
+            | McatKind::JpegXL
+            | McatKind::Lnk
+            | McatKind::Tex
+            | McatKind::Typst
+            | McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Url => {
+                let img = self.to_image(config, false, false)?;
+                let natural = (img.width(), img.height());
+                let image = img.resize_plus(
+                    wininfo,
+                    Some(&format!("{max_width}px")),
+                    Some(&format!("{}px", line_height(wininfo))),
+                    false,
+                    false,
+                )?;
+                Ok(LineImage { image, natural })
+            }
+        }
+    }
+
     pub fn to_image(&self, config: &McatConfig, pad: bool, resize: bool) -> Result<DynamicImage> {
         debug!(kind = ?self.kind, pad, resize, "converting to image");
         let wininfo = config
@@ -284,8 +334,7 @@ impl McatFile {
 
         let img: DynamicImage = match self.kind {
             McatKind::PreMarkdown | McatKind::Markdown => {
-                let theme = config.theme.clone();
-                let html = self.to_html(Some(theme), config.inline_images_in_md)?;
+                let html = self.to_html(&config.theme, config.inline_images_in_md)?;
                 let file = McatFile::from_bytes(
                     html.into_bytes(),
                     self.path.clone(),
@@ -480,4 +529,31 @@ impl McatFile {
     ) -> Result<(Box<dyn Iterator<Item = rasteroid::VideoFrame>>, u32, u32)> {
         spawn_frames(self, enc, None)
     }
+}
+
+/// the height of an image that takes 1 row
+fn line_height(wininfo: &Wininfo) -> u32 {
+    let cell_height = wininfo.spx_height as f32 / wininfo.sc_height.max(1) as f32;
+    // round down just incase, so it won't take another row
+    (cell_height.floor() as u32).saturating_sub(1)
+}
+
+fn center_on(img: &DynamicImage, width: u32, height: u32) -> Result<DynamicImage> {
+    let mut canvas = DynamicImage::new_rgba8(width, height);
+    let x_offset = (width - img.width()) / 2;
+    let y_offset = (height - img.height()) / 2;
+    canvas.copy_from(img, x_offset, y_offset)?;
+    Ok(canvas)
+}
+
+/// pads the x and y to whole terminal cells, so resizing later won't stretch the image
+fn pad_to_cells(img: &DynamicImage, wininfo: &Wininfo) -> Result<DynamicImage> {
+    let cell_width = wininfo.spx_width as f32 / wininfo.sc_width.max(1) as f32;
+    let cell_height = wininfo.spx_height as f32 / wininfo.sc_height.max(1) as f32;
+    let whole_cells = |size: u32, cell: f32| ((size as f32 / cell).ceil() * cell) as u32;
+    center_on(
+        img,
+        whole_cells(img.width(), cell_width),
+        whole_cells(img.height(), cell_height),
+    )
 }
