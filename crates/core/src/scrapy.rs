@@ -62,7 +62,7 @@ pub async fn scrape_biggest_media(
         if m == "application/octet-stream" {
             ext_from_url(&url).as_deref().and_then(McatKind::from_ext)
         } else {
-            format_from_mime(m)
+            McatKind::from_mime(m)
         }
     });
 
@@ -211,7 +211,7 @@ async fn scrape_html(
 
     let response = get_response(client, &best_url, bar).await?;
     let mime = get_mime(&response);
-    let format = mime.as_deref().and_then(format_from_mime);
+    let format = mime.as_deref().and_then(McatKind::from_mime);
     let data = download(response, options, bar).await?;
 
     let mut file = McatFile::from_bytes(
@@ -397,47 +397,4 @@ fn dim_to_px(value: &str, parent: f64) -> u64 {
     };
 
     px.max(0.0) as u64
-}
-
-fn format_from_mime(mime: &str) -> Option<McatKind> {
-    let mime = mime.split(';').next()?.trim();
-    match mime {
-        "image/gif" => Some(McatKind::Gif),
-        "image/svg+xml" => Some(McatKind::Svg),
-        "image/png"
-        | "image/jpeg"
-        | "image/webp"
-        | "image/tiff"
-        | "image/bmp"
-        | "image/x-icon"
-        | "image/vnd.microsoft.icon"
-        | "image/avif"
-        | "image/vnd.radiance"
-        | "image/x-exr"
-        | "image/qoi"
-        | "image/x-portable-anymap"
-        | "image/farbfeld"
-        | "image/vnd.ms-dds" => Some(McatKind::Image),
-        "video/mp4" | "video/webm" | "video/matroska" | "video/quicktime" | "video/avi"
-        | "video/x-msvideo" | "video/x-ms-wmv" | "video/x-flv" | "video/mpeg" | "video/ogg"
-        | "video/3gpp" | "video/x-m4v" => Some(McatKind::Video),
-        "application/pdf" => Some(McatKind::Pdf),
-        "text/x-tex" => Some(McatKind::Tex),
-        "text/html" => Some(McatKind::Html),
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        | "application/vnd.ms-excel"
-        | "application/vnd.oasis.opendocument.text"
-        | "application/vnd.oasis.opendocument.presentation"
-        | "application/vnd.oasis.opendocument.spreadsheet"
-        | "application/zip"
-        | "application/x-tar"
-        | "application/gzip"
-        | "application/x-xz"
-        | "application/json"
-        | "application/x-yaml" => Some(McatKind::PreMarkdown),
-        _ if mime.starts_with("text/") => Some(McatKind::PreMarkdown),
-        _ => None,
-    }
 }

@@ -321,22 +321,10 @@ pub fn lsix(input: impl AsRef<str>, out: &mut impl Write, mut ctx: McatConfig) -
                     }
                 };
                 let kind = mcat_file.kind.clone();
-                let img = match kind {
-                    McatKind::Gif
-                    | McatKind::Image
-                    | McatKind::Svg
-                    | McatKind::Url
-                    | McatKind::Exe
-                    | McatKind::Pdf
-                    | McatKind::JpegXL
-                    | McatKind::Mermaid
-                    | McatKind::Lnk => mcat_file.to_image(&ctx, true, true).ok(),
-                    McatKind::PreMarkdown |
-                    McatKind::Markdown |
-                    McatKind::Html |
-                    McatKind::Video |
-                    McatKind::Tex |
-                    McatKind::Typst => None
+                let img = if mcat_file.has_cheap_thumbnail() {
+                    mcat_file.to_image(&ctx, true, true).ok()
+                } else {
+                    None
                 };
                 (img, kind)
             };

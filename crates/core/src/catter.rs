@@ -74,27 +74,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         // turns things that cannot be represented to images.
         let files = files
             .into_par_iter()
-            .map(|v| match v.kind {
-                McatKind::PreMarkdown => Ok(v),
-                McatKind::Markdown => Ok(v),
-                McatKind::Html => Ok(v),
-                McatKind::Video => unreachable!(),
-                McatKind::Gif
-                | McatKind::Svg
-                | McatKind::Exe
-                | McatKind::Lnk
-                | McatKind::Pdf
-                | McatKind::Tex
-                | McatKind::Url
-                | McatKind::JpegXL
-                | McatKind::Mermaid
-                | McatKind::Typst => {
-                    let img = v.to_image(config, false, true)?;
-                    let f = McatFile::from_image(img, v.path, v.id);
-                    Ok(f)
-                }
-                McatKind::Image => Ok(v),
-            })
+            .map(|v| v.into_markdown_friendly(config))
             .collect::<Result<Vec<_>>>()?;
 
         let files = files
@@ -110,23 +90,9 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
     // force certain things to be inline.
     let output = match config.output.clone() {
         Some(v) => Some(v),
-        None => match mcat_file.kind {
-            McatKind::Video
-            | McatKind::Gif
-            | McatKind::Image
-            | McatKind::Svg
-            | McatKind::Pdf
-            | McatKind::Exe
-            | McatKind::JpegXL
-            | McatKind::Mermaid
-            | McatKind::Lnk => Some(OutputFormat::Inline),
-            McatKind::PreMarkdown
-            | McatKind::Markdown
-            | McatKind::Html
-            | McatKind::Url
-            | McatKind::Tex
-            | McatKind::Typst => None,
-        },
+        None => mcat_file
+            .is_more_readable_inline()
+            .then_some(OutputFormat::Inline),
     };
 
     // converting
@@ -152,24 +118,21 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
                 .encoder
                 .map(|v| v == RasterEncoder::Ascii)
                 .unwrap_or(false);
-            match mcat_file.kind {
-                McatKind::Video | McatKind::Gif => {
-                    let (mut frames, mut width, _) = mcat_file.to_frames(encoder)?;
-                    // frames don't give width according to the encoder
-                    if is_ascii {
-                        width = wininfo
-                            .dim_to_cells(&format!("{width}px"), term_misc::SizeDirection::Width)?;
-                    }
-                    let offset = wininfo.center_offset(width as u16, is_ascii);
-                    let offset = if config.no_center { None } else { Some(offset) };
-                    encoder.encode_frames(&mut frames, out, wininfo, offset, None)?;
+            if mcat_file.is_animated() {
+                let (mut frames, mut width, _) = mcat_file.to_frames(encoder)?;
+                // frames don't give width according to the encoder
+                if is_ascii {
+                    width = wininfo
+                        .dim_to_cells(&format!("{width}px"), term_misc::SizeDirection::Width)?;
                 }
-                _ => {
-                    let img = mcat_file.to_image(config, false, true)?;
-                    let offset = wininfo.center_offset(img.width() as u16, is_ascii);
-                    let offset = if config.no_center { None } else { Some(offset) };
-                    encoder.encode_image(&img, out, wininfo, offset, None)?;
-                }
+                let offset = wininfo.center_offset(width as u16, is_ascii);
+                let offset = if config.no_center { None } else { Some(offset) };
+                encoder.encode_frames(&mut frames, out, wininfo, offset, None)?;
+            } else {
+                let img = mcat_file.to_image(config, false, true)?;
+                let offset = wininfo.center_offset(img.width() as u16, is_ascii);
+                let offset = if config.no_center { None } else { Some(offset) };
+                encoder.encode_image(&img, out, wininfo, offset, None)?;
             }
         }
         Some(OutputFormat::Interactive) => unreachable!(),

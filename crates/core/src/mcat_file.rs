@@ -127,6 +127,49 @@ impl McatKind {
     pub fn from_ext(ext: &str) -> Option<Self> {
         Self::detect(None, Some(ext))
     }
+
+    pub fn from_mime(mime: &str) -> Option<Self> {
+        let mime = mime.split(';').next()?.trim();
+        match mime {
+            "image/gif" => Some(Self::Gif),
+            "image/svg+xml" => Some(Self::Svg),
+            "image/png"
+            | "image/jpeg"
+            | "image/webp"
+            | "image/tiff"
+            | "image/bmp"
+            | "image/x-icon"
+            | "image/vnd.microsoft.icon"
+            | "image/avif"
+            | "image/vnd.radiance"
+            | "image/x-exr"
+            | "image/qoi"
+            | "image/x-portable-anymap"
+            | "image/farbfeld"
+            | "image/vnd.ms-dds" => Some(Self::Image),
+            "video/mp4" | "video/webm" | "video/matroska" | "video/quicktime" | "video/avi"
+            | "video/x-msvideo" | "video/x-ms-wmv" | "video/x-flv" | "video/mpeg" | "video/ogg"
+            | "video/3gpp" | "video/x-m4v" => Some(Self::Video),
+            "application/pdf" => Some(Self::Pdf),
+            "text/x-tex" => Some(Self::Tex),
+            "text/html" => Some(Self::Html),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "application/vnd.ms-excel"
+            | "application/vnd.oasis.opendocument.text"
+            | "application/vnd.oasis.opendocument.presentation"
+            | "application/vnd.oasis.opendocument.spreadsheet"
+            | "application/zip"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-xz"
+            | "application/json"
+            | "application/x-yaml" => Some(Self::PreMarkdown),
+            _ if mime.starts_with("text/") => Some(Self::PreMarkdown),
+            _ => None,
+        }
+    }
 }
 
 type Checker = fn(&[u8]) -> bool;
@@ -274,6 +317,90 @@ impl McatFile {
             Ok(img.resize_plus(wininfo, width, height, is_ascii, pad)?)
         } else {
             Ok(img)
+        }
+    }
+
+    /// turns whatever can't be rendered into markdown into an image
+    pub fn into_markdown_friendly(self, config: &McatConfig) -> Result<Self> {
+        match self.kind {
+            McatKind::PreMarkdown | McatKind::Markdown | McatKind::Html | McatKind::Image => {
+                Ok(self)
+            }
+            McatKind::Video => anyhow::bail!("videos can't be turned into markdown"),
+            McatKind::Gif
+            | McatKind::Svg
+            | McatKind::Exe
+            | McatKind::Lnk
+            | McatKind::Pdf
+            | McatKind::Tex
+            | McatKind::Url
+            | McatKind::JpegXL
+            | McatKind::Mermaid
+            | McatKind::Typst => {
+                let img = self.to_image(config, false, true)?;
+                Ok(Self::from_image(img, self.path, self.id))
+            }
+        }
+    }
+
+    pub fn is_animated(&self) -> bool {
+        match self.kind {
+            McatKind::Video | McatKind::Gif => true,
+            McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Url
+            | McatKind::Exe
+            | McatKind::Lnk
+            | McatKind::Pdf
+            | McatKind::Tex
+            | McatKind::Typst
+            | McatKind::JpegXL
+            | McatKind::Mermaid => false,
+        }
+    }
+
+    /// would it be better to render it as an image then markdown
+    pub fn is_more_readable_inline(&self) -> bool {
+        match self.kind {
+            McatKind::Video
+            | McatKind::Gif
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Pdf
+            | McatKind::Exe
+            | McatKind::JpegXL
+            | McatKind::Mermaid
+            | McatKind::Lnk => true,
+            McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Url
+            | McatKind::Tex
+            | McatKind::Typst => false,
+        }
+    }
+
+    /// is this file cheap to render into an image
+    pub fn has_cheap_thumbnail(&self) -> bool {
+        match self.kind {
+            McatKind::Gif
+            | McatKind::Image
+            | McatKind::Svg
+            | McatKind::Url
+            | McatKind::Exe
+            | McatKind::Pdf
+            | McatKind::JpegXL
+            | McatKind::Mermaid
+            | McatKind::Lnk => true,
+            McatKind::PreMarkdown
+            | McatKind::Markdown
+            | McatKind::Html
+            | McatKind::Video
+            | McatKind::Tex
+            | McatKind::Typst => false,
         }
     }
 
