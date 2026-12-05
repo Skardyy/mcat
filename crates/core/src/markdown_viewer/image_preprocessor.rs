@@ -5,23 +5,19 @@ use anyhow::Result;
 use base64::Engine;
 use comrak::nodes::{AstNode, NodeValue};
 use futures::stream::{self, StreamExt};
-use image::GenericImageView;
+use image::{DynamicImage, GenericImageView};
 use itertools::Itertools;
 use rasteroid::Encoder;
 use rasteroid::term_misc::SizeDirection;
 use rasteroid::term_misc::Wininfo;
-use rasteroid::{
-    RasterEncoder,
-    image_extended::InlineImage,
-    term_misc::{self},
-};
+use rasteroid::{RasterEncoder, image_extended::InlineImage};
 use rayon::iter::ParallelBridge;
 use rayon::iter::ParallelIterator;
 use regex::Regex;
 
 use tracing::{info, warn};
 
-use crate::mcat_file::McatFile;
+use crate::mcat_file::{McatFile, McatKind, is_latex_math};
 use crate::prompter::RUNTIME;
 use crate::{
     config::{McatConfig, MdImageMode},
@@ -69,6 +65,21 @@ fn handle_local_image(path: &str, markdown_file_dir: Option<&Path>) -> Result<Mc
     anyhow::bail!("Local image file not found: {}", path)
 }
 
+/// the mapper key of an image made from a block's content
+pub fn block_key(lang: &str, literal: &str) -> String {
+    format!("{lang}:{}", literal.trim())
+}
+
+/// whether an image of this size is still readable once shrunk into a row.
+/// wide images take the shrinking better than tall ones
+fn is_readable_in_a_line((width, height): (u32, u32), max_width: u32, wininfo: &Wininfo) -> bool {
+    let row = wininfo.spx_height as f32 / wininfo.sc_height.max(1) as f32;
+    // a very wide image is limited by the max width instead
+    let scale = (row / height as f32).min(max_width as f32 / width as f32);
+    let aspect = width as f32 / height as f32;
+    scale >= (0.8 / aspect.sqrt()).clamp(0.5, 0.8)
+}
+
 pub struct ImagePreprocessor {
     pub mapper: HashMap<String, ImageElement>,
 }
@@ -104,7 +115,12 @@ impl ImagePreprocessor {
                 RasterEncoder::Ascii => &MdImageMode::None,
             }
         };
+
+        let mut blocks = Vec::new();
+        extract_blocks(node, &mut blocks);
+
         info!(
+            block_count = blocks.len(),
             image_count = urls.len(),
             ?render_mode,
             "preprocessing markdown images"
@@ -117,7 +133,7 @@ impl ImagePreprocessor {
             },
         };
 
-        if render_mode == &MdImageMode::None || urls.is_empty() {
+        if render_mode == &MdImageMode::None || (urls.is_empty() && blocks.is_empty()) {
             return Ok(ImagePreprocessor {
                 mapper: HashMap::new(),
             });
@@ -125,6 +141,20 @@ impl ImagePreprocessor {
 
         let (tx, rx) = std::sync::mpsc::channel::<(usize, ImageUrl, McatFile)>();
 
+        let url_count = urls.len();
+
+        // send the blocks into workers
+        for (i, (key, file)) in blocks.into_iter().enumerate() {
+            let url = ImageUrl {
+                base_url: key.clone(),
+                original_url: key,
+                width: None,
+                height: None,
+            };
+            let _ = tx.send((url_count + i, url, file));
+        }
+
+        // fetch and send urls into workers
         let fetcher = {
             let bar = conf.bar.clone();
             let markdown_dir = markdown_dir.map(|p| p.to_path_buf());
@@ -166,64 +196,23 @@ impl ImagePreprocessor {
         let mapper: HashMap<String, ImageElement> = rx
             .into_iter()
             .par_bridge()
-            .filter_map(|(i, url, tmp)| {
-                let img = match tmp.to_image(conf, false, false) {
-                    Ok(img) => img,
-                    Err(e) => {
-                        warn!(url = %url.base_url, error = %e, "failed to convert image");
-                        return None;
-                    }
-                };
-
-                let (width, height) = img.dimensions();
-                let width = url.width.unwrap_or(width);
-                let height = url.height.unwrap_or(height);
-                let width_fm = if width as f32 > wininfo.spx_width as f32 * 0.8 {
-                    "80%"
+            .filter_map(|(i, url, file)| {
+                // inline math sits inside a line of text, so it gets 1 row in every mode
+                let is_inline = url.base_url.starts_with("inline:");
+                let img = if is_inline || render_mode == &MdImageMode::Small {
+                    let is_block = i >= url_count;
+                    line_image(&file, &url, is_block, conf, wininfo)
                 } else {
-                    &format!("{width}px")
-                };
-                let one_cell_px = wininfo
-                    .dim_to_px("1c", term_misc::SizeDirection::Height)
-                    .ok()?
-                    .saturating_sub(1); // it ceils, so we must make sure 1c
-                let height_fm = if render_mode == &MdImageMode::Small {
-                    &format!("{one_cell_px}px")
-                } else if height as f32 > wininfo.spx_height as f32 * 0.4 {
-                    "40%"
-                } else if height <= one_cell_px * 2 {
-                    // small images cap to 1 cell to prevent
-                    &format!("{one_cell_px}px")
-                } else {
-                    &format!("{height}px")
+                    full_image(&file, &url, conf, wininfo).map(Some)
                 };
 
-                let img =
-                    match img.resize_plus(wininfo, Some(width_fm), Some(height_fm), false, false) {
-                        Ok(img) => img,
-                        Err(e) => {
-                            warn!(url = %url.base_url, error = %e, "failed to resize image");
-                            return None;
-                        }
-                    };
-
-                let mut buffer = Vec::new();
-                if let Err(e) = encoder.encode_image(&img, &mut buffer, wininfo, None, None) {
-                    warn!(url = %url.original_url, error = %e, "failed to encode image");
-                    return None;
-                }
-
-                let img_str = String::from_utf8(buffer).unwrap_or_default();
-                let placeholder = create_placeholder(wininfo, &img_str, i, encoder, img.width());
-
-                Some((
-                    url.original_url,
-                    ImageElement {
-                        is_ok: true,
-                        placeholder,
-                        img: img_str,
-                    },
-                ))
+                img.and_then(|img| {
+                    img.map(|img| to_element(&img, i, encoder, wininfo))
+                        .transpose()
+                })
+                .inspect_err(|e| warn!(url = %url.base_url, error = %e, "failed to render image"))
+                .ok()?
+                .map(|element| (url.original_url, element))
             })
             .collect();
 
@@ -231,6 +220,88 @@ impl ImagePreprocessor {
 
         Ok(ImagePreprocessor { mapper })
     }
+}
+
+/// the image fitted into 1 row. None if it's a block that isn't readable like that
+fn line_image(
+    file: &McatFile,
+    url: &ImageUrl,
+    is_block: bool,
+    conf: &McatConfig,
+    wininfo: &Wininfo,
+) -> Result<Option<DynamicImage>> {
+    let limit = (wininfo.spx_width as f32 * 0.8) as u32;
+    let max_width = url.width.unwrap_or(limit).min(limit);
+    let line = file.to_line_image(conf, Some(max_width))?;
+
+    if is_block && !is_readable_in_a_line(line.natural, max_width, wininfo) {
+        info!(url = %url.base_url, "block isn't readable in a single row");
+        return Ok(None);
+    }
+    Ok(Some(line.image))
+}
+
+/// the image at its own size, within the limits
+fn full_image(
+    file: &McatFile,
+    url: &ImageUrl,
+    conf: &McatConfig,
+    wininfo: &Wininfo,
+) -> Result<DynamicImage> {
+    let img = file.to_image(conf, false, false)?;
+
+    // math is already sized to the cells, only shrink the too wide ones
+    if file.kind == McatKind::Tex && is_latex_math(&file.bytes) {
+        if img.width() as f32 > wininfo.spx_width as f32 * 0.8 {
+            return Ok(img.resize_plus(wininfo, Some("80%"), None, false, false)?);
+        }
+        return Ok(img);
+    }
+
+    let (width, height) = img.dimensions();
+    let width = url.width.unwrap_or(width);
+    let height = url.height.unwrap_or(height);
+
+    // force 80% width, 40% height on the image
+    let width_fm = if width as f32 > wininfo.spx_width as f32 * 0.8 {
+        "80%"
+    } else {
+        &format!("{width}px")
+    };
+    let one_cell_px = wininfo
+        .dim_to_px("1c", SizeDirection::Height)?
+        .saturating_sub(1); // it ceils, so we must make sure 1c
+    let height_fm = if height as f32 > wininfo.spx_height as f32 * 0.4 {
+        "40%"
+    } else if height <= one_cell_px * 2 {
+        // TODO: after fixing line splitting for images remove that
+        // small images cap to 1 cell to prevent line splitting
+        &format!("{one_cell_px}px")
+    } else {
+        &format!("{height}px")
+    };
+
+    Ok(img.resize_plus(wininfo, Some(width_fm), Some(height_fm), false, false)?)
+}
+
+/// encodes the image and makes its placeholder
+fn to_element(
+    img: &DynamicImage,
+    id: usize,
+    encoder: &RasterEncoder,
+    wininfo: &Wininfo,
+) -> Result<ImageElement> {
+    let mut buffer = Vec::new();
+    encoder.encode_image(img, &mut buffer, wininfo, None, None)?;
+
+    let img_str = String::from_utf8(buffer).unwrap_or_default();
+    let placeholder = create_placeholder(wininfo, &img_str, id, encoder, img.width());
+
+    Ok(ImageElement {
+        is_ok: true,
+        placeholder,
+        img: img_str,
+    })
 }
 
 fn create_placeholder(
@@ -256,7 +327,7 @@ fn create_placeholder(
         }
         _ => {
             let width = wininfo
-                .dim_to_cells(&format!("{width}px"), term_misc::SizeDirection::Width)
+                .dim_to_cells(&format!("{width}px"), SizeDirection::Width)
                 .unwrap_or(1) as usize;
             (width, 1)
         }
@@ -337,6 +408,57 @@ fn extract_image_urls<'a>(node: &'a AstNode<'a>, wininfo: &Wininfo, urls: &mut V
 
     for child in node.children() {
         extract_image_urls(child, wininfo, urls);
+    }
+}
+
+/// if the node can be rendered as an image too, e.g. latex math and mermaid
+pub fn node_as_image<'a>(node: &'a AstNode<'a>) -> Option<(String, McatFile)> {
+    let data = node.data.borrow();
+    let (key, kind, source) = match &data.value {
+        NodeValue::Math(m) => {
+            let lang = if m.display_math { "math" } else { "inline" };
+            (
+                block_key(lang, &m.literal),
+                McatKind::Tex,
+                as_math(&m.literal)?,
+            )
+        }
+        NodeValue::CodeBlock(c) => {
+            let lang = c.info.trim();
+            let (kind, source) = match lang {
+                "math" => (McatKind::Tex, as_math(&c.literal)?),
+                "mermaid" | "mmd" => (McatKind::Mermaid, c.literal.clone()),
+                _ => return None,
+            };
+            (block_key(lang, &c.literal), kind, source)
+        }
+        _ => return None,
+    };
+
+    let file = McatFile {
+        bytes: source.into_bytes(),
+        kind,
+        path: None,
+        ext: None,
+        id: None,
+    };
+    Some((key, file))
+}
+
+/// adds the `$$` that is_latex_math looks for, if it isn't there already
+fn as_math(literal: &str) -> Option<String> {
+    if is_latex_math(literal.as_bytes()) {
+        return Some(literal.to_owned());
+    }
+    let wrapped = format!("$${}$$", literal.trim());
+    is_latex_math(wrapped.as_bytes()).then_some(wrapped)
+}
+
+fn extract_blocks<'a>(node: &'a AstNode<'a>, blocks: &mut Vec<(String, McatFile)>) {
+    for (key, file) in node.descendants().filter_map(node_as_image) {
+        if !blocks.iter().any(|(k, _)| *k == key) {
+            blocks.push((key, file));
+        }
     }
 }
 

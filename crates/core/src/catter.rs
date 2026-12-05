@@ -91,14 +91,14 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
     let output = match config.output.clone() {
         Some(v) => Some(v),
         None => mcat_file
-            .is_more_readable_inline()
+            .is_more_readable_inline(encoder)
             .then_some(OutputFormat::Inline),
     };
 
     // converting
     match output {
         Some(OutputFormat::Html) => {
-            let html = mcat_file.to_html(Some(config.theme.clone()), config.inline_images_in_md)?;
+            let html = mcat_file.to_html(&config.theme, config.inline_images_in_md)?;
             out.write_all(html.as_bytes())?
         }
         Some(OutputFormat::Md) => {

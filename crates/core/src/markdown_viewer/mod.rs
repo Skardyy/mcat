@@ -4,7 +4,10 @@ pub mod render;
 pub mod utils;
 
 use crate::{
-    markdown_viewer::{render::build_toc, utils::preprocess_ast},
+    markdown_viewer::{
+        render::build_toc,
+        utils::{embed_blocks, preprocess_ast},
+    },
     themes::CustomTheme,
 };
 use comrak::{Arena, format_html_with_plugins, options, plugins::syntect::SyntectAdapterBuilder};
@@ -27,7 +30,7 @@ pub fn md_to_ansi(
     let arena = Arena::new();
     let opts = comrak_options();
     let root = comrak::parse_document(&arena, &md, &opts);
-    preprocess_ast(root, &config.theme);
+    preprocess_ast(root);
 
     let padding = config.padding as usize;
 
@@ -94,12 +97,13 @@ pub fn md_to_ansi(
     Ok(res)
 }
 
-pub fn md_to_html(markdown: &str, theme: &Theme, style: bool) -> String {
+pub fn md_to_html(markdown: &str, theme: &Theme) -> String {
     let options = comrak_options();
 
     let arena = Arena::new();
     let root = comrak::parse_document(&arena, markdown, &options);
-    preprocess_ast(root, theme);
+    preprocess_ast(root);
+    embed_blocks(root, theme);
 
     let theme = CustomTheme::from(theme);
     let mut theme_set = ThemeSet::load_defaults();
@@ -112,20 +116,12 @@ pub fn md_to_html(markdown: &str, theme: &Theme, style: bool) -> String {
         .theme_set(theme_set)
         .syntax_set(two_face::syntax::extra_newlines())
         .build();
-    if style {
-        plugins.render.codefence_syntax_highlighter = Some(&adapter);
-    }
-
-    let full_css = match style {
-        true => Some(theme.to_html_style()),
-        false => None,
-    };
+    plugins.render.codefence_syntax_highlighter = Some(&adapter);
 
     let mut html = String::new();
     format_html_with_plugins(root, &options, &mut html, &plugins).unwrap();
-    match full_css {
-        Some(css) => format!(
-            r#"
+    format!(
+        r#"
 <!DOCTYPE html>
 <html>
 <head>
@@ -137,10 +133,9 @@ pub fn md_to_html(markdown: &str, theme: &Theme, style: bool) -> String {
 </body>
 </html>
 "#,
-            css, html
-        ),
-        None => html,
-    }
+        theme.to_html_style(),
+        html
+    )
 }
 
 fn comrak_options<'a>() -> options::Options<'a> {

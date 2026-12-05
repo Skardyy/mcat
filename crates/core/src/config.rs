@@ -287,11 +287,6 @@ pub struct McatConfig {
     )]
     pub img_height: String,
 
-    // ## Conversion ##
-    /// Add styling to HTML output
-    #[arg(long, help_heading = "Conversion", env = "MCAT_STYLE_HTML")]
-    pub style_html: bool,
-
     // ## Directory Listing ##
     /// Include hidden files
     #[arg(

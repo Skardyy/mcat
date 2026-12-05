@@ -4,10 +4,7 @@ use image::{
     codecs::pnm::{PnmEncoder, PnmSubtype},
 };
 
-use crate::{
-    error::RasterError,
-    term_misc::{self, Wininfo},
-};
+use crate::{error::RasterError, term_misc::Wininfo};
 
 pub trait InlineImage {
     /// Resizes an image using logical size units (%, cells, pixels).
@@ -54,20 +51,8 @@ impl InlineImage for DynamicImage {
         pad: bool,
     ) -> Result<DynamicImage, RasterError> {
         let (src_width, src_height) = self.dimensions();
-        let width = match width {
-            Some(w) => match resize_for_ascii {
-                true => wininfo.dim_to_cells(w, term_misc::SizeDirection::Width)?,
-                false => wininfo.dim_to_px(w, term_misc::SizeDirection::Width)?,
-            },
-            None => src_width,
-        };
-        let height = match height {
-            Some(h) => match resize_for_ascii {
-                true => wininfo.dim_to_cells(h, term_misc::SizeDirection::Height)? * 2,
-                false => wininfo.dim_to_px(h, term_misc::SizeDirection::Height)?,
-            },
-            None => src_height,
-        };
+        let (width, height) =
+            wininfo.resolve_dims((src_width, src_height), width, height, resize_for_ascii)?;
 
         let (new_width, new_height) = calc_fit(src_width, src_height, width, height);
 

@@ -3,6 +3,7 @@ use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 use base64::Engine;
 use comrak::nodes::{AstNode, NodeLink, NodeValue};
 use itertools::Itertools;
+use ratex_types::MathStyle;
 use regex::Regex;
 use strip_ansi_escapes::strip_str;
 use syntect::{
@@ -13,9 +14,12 @@ use syntect::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::Theme;
+use crate::{config::Theme, mcat_file::math_to_styled_svg};
 
-use super::render::{AnsiContext, BOLD, RESET};
+use super::{
+    image_preprocessor::node_as_image,
+    render::{AnsiContext, BOLD, RESET},
+};
 
 static ANSI_ESCAPE_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
@@ -496,7 +500,11 @@ pub fn resolve_syntax<'a>(ctx: &'a AnsiContext, lang: &str, code: &str) -> &'a S
         .iter()
         .find(|(ext, _)| *ext == key)
         .and_then(|(_, syn)| ctx.ps.find_syntax_by_token(syn))
-        .or_else(|| ctx.ps.find_syntax_by_token(lang))
+        .or_else(|| {
+            // no syntax is called math, but its content should be latex
+            let token = if key == "math" { "tex" } else { lang };
+            ctx.ps.find_syntax_by_token(token)
+        })
         .or_else(|| {
             code.lines()
                 .next()
@@ -780,7 +788,7 @@ pub fn prettify_latex(src: &str, ctx: &AnsiContext) -> String {
     out
 }
 
-pub fn preprocess_ast<'a>(root: &'a AstNode<'a>, theme: &Theme) {
+pub fn preprocess_ast<'a>(root: &'a AstNode<'a>) {
     for node in root.descendants() {
         if !matches!(node.data.borrow().value, NodeValue::CodeBlock(_)) {
             continue;
@@ -808,24 +816,43 @@ pub fn preprocess_ast<'a>(root: &'a AstNode<'a>, theme: &Theme) {
         {
             cb.info = info;
         }
+    }
+}
 
-        let mermaid_source = {
-            let data = node.data.borrow();
-            let NodeValue::CodeBlock(ref cb) = data.value else {
-                unreachable!()
-            };
-            matches!(cb.info.trim(), "mermaid" | "mmd").then(|| cb.literal.clone())
+/// replaces mermaid and math with svg images
+pub fn embed_blocks<'a>(root: &'a AstNode<'a>, theme: &Theme) {
+    let data_uri = |svg: String| {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+        format!("data:image/svg+xml;base64,{b64}")
+    };
+
+    for node in root.descendants() {
+        let Some((_, file)) = node_as_image(node) else {
+            continue;
         };
-        if let Some(source) = mermaid_source {
-            let mut opts = mermaid_rs_renderer::RenderOptions::modern();
-            opts.theme = theme.to_custom().to_mermaid_theme();
-            if let Ok(svg) = mermaid_rs_renderer::render_with_options(&source, opts) {
-                let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
-                node.data.borrow_mut().value = NodeValue::Image(Box::new(NodeLink {
-                    url: format!("data:image/svg+xml;base64,{b64}"),
+
+        // inline math we should handle with more care since its in between text
+        let is_inline = matches!(&node.data.borrow().value, NodeValue::Math(m) if !m.display_math);
+        let value = if is_inline {
+            let math = String::from_utf8_lossy(&file.bytes);
+            math_to_styled_svg(&math, theme, MathStyle::Text).map(|(svg, depth)| {
+                let src = data_uri(svg);
+                NodeValue::HtmlInline(format!(
+                    r#"<img src="{src}" style="vertical-align: -{depth:.2}px" />"#
+                ))
+            })
+        } else {
+            file.to_svg(theme).map(|svg| {
+                NodeValue::Image(Box::new(NodeLink {
+                    url: data_uri(svg),
                     title: String::new(),
-                }));
-            }
+                }))
+            })
+        };
+
+        // whatever fails to render stays as source
+        if let Ok(value) = value {
+            node.data.borrow_mut().value = value;
         }
     }
 }
@@ -1064,7 +1091,8 @@ mod preprocess_ast_tests {
     fn infos_and_images(md: &str) -> (Vec<String>, usize) {
         let arena = Arena::new();
         let root = parse_document(&arena, md, &comrak::Options::default());
-        preprocess_ast(root, &Theme::default());
+        preprocess_ast(root);
+        embed_blocks(root, &Theme::default());
 
         let mut infos = Vec::new();
         let mut images = 0;
