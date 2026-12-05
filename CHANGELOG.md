@@ -1,6 +1,7 @@
 ## V0.6.10 (SRC)
 
 - feat(markdown_viewer): inherit the syntax ext for files without ext/txt (#122)
+- perf(markdown_viewer): return the image_preprocessor early if urls is empty
 - feat(core): init font db for svg_to_image only once and only if the svg contains text
 - feat(markdown_viewer): improve the escaping of html and & in code/block
 - fix(markdownify): escape pipes and line breaks in table cells (#121, @jayhemnani9910)

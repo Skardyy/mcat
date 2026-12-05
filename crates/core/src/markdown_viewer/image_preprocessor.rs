@@ -117,7 +117,7 @@ impl ImagePreprocessor {
             },
         };
 
-        if render_mode == &MdImageMode::None {
+        if render_mode == &MdImageMode::None || urls.is_empty() {
             return Ok(ImagePreprocessor {
                 mapper: HashMap::new(),
             });
