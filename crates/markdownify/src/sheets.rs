@@ -4,13 +4,24 @@ use calamine::{Data, Reader};
 
 use crate::error::ParsingError;
 
+/// Counts the candidates outside quoted fields, so the `;` in a header like
+/// `"Street; City",Name` is not taken for the delimiter.
 fn detect_delimiter(line: &str) -> u8 {
-    let candidates = [',', ';', '\t', '|'];
+    let candidates = *b",;\t|";
+    let mut counts = [0usize; 4];
+    let mut quoted = false;
+    for b in line.bytes() {
+        if b == b'"' {
+            quoted = !quoted;
+        } else if !quoted && let Some(i) = candidates.iter().position(|&c| c == b) {
+            counts[i] += 1;
+        }
+    }
     candidates
-        .iter()
-        .map(|&c| (c, line.matches(c).count()))
+        .into_iter()
+        .zip(counts)
         .max_by_key(|&(_, count)| count)
-        .map(|(c, _)| c as u8)
+        .map(|(c, _)| c)
         .unwrap_or(b',')
 }
 
@@ -123,7 +134,7 @@ pub fn parse_csv(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_text, to_markdown_table};
+    use super::{cell_text, parse_csv, to_markdown_table};
     use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
 
     #[test]
@@ -141,6 +152,15 @@ mod tests {
         assert_eq!(
             to_markdown_table(&headers, &rows),
             "| name | address |\n|---|---|\n| Jane \\| Doe | 12 Main St<br>Springfield |\n"
+        );
+    }
+
+    #[test]
+    fn delimiters_inside_quoted_headers_are_not_counted() {
+        let csv = "\"Street; City; Zip\",Name\n\"1 Main St; Springfield; 12345\",Jane\n";
+        assert_eq!(
+            parse_csv(csv).unwrap(),
+            "| Street; City; Zip | Name |\n|---|---|\n| 1 Main St; Springfield; 12345 | Jane |\n"
         );
     }
 }
