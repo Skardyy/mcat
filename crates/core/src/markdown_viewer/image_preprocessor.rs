@@ -197,7 +197,9 @@ impl ImagePreprocessor {
             .into_iter()
             .par_bridge()
             .filter_map(|(i, url, file)| {
-                let img = if render_mode == &MdImageMode::Small {
+                // inline math sits inside a line of text, so it gets 1 row in every mode
+                let is_inline = url.base_url.starts_with("inline:");
+                let img = if is_inline || render_mode == &MdImageMode::Small {
                     let is_block = i >= url_count;
                     line_image(&file, &url, is_block, conf, wininfo)
                 } else {
@@ -413,11 +415,14 @@ fn extract_image_urls<'a>(node: &'a AstNode<'a>, wininfo: &Wininfo, urls: &mut V
 pub fn node_as_image<'a>(node: &'a AstNode<'a>) -> Option<(String, McatFile)> {
     let data = node.data.borrow();
     let (key, kind, source) = match &data.value {
-        NodeValue::Math(m) if m.display_math => (
-            block_key("math", &m.literal),
-            McatKind::Tex,
-            as_math(&m.literal)?,
-        ),
+        NodeValue::Math(m) => {
+            let lang = if m.display_math { "math" } else { "inline" };
+            (
+                block_key(lang, &m.literal),
+                McatKind::Tex,
+                as_math(&m.literal)?,
+            )
+        }
         NodeValue::CodeBlock(c) => {
             let lang = c.info.trim();
             let (kind, source) = match lang {

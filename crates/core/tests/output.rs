@@ -289,3 +289,16 @@ fn small_mermaid_math_renders_as_code_when_mdimage_small() {
         assert!(!shown.contains("\x1b_G"), "{source}");
     }
 }
+
+#[test]
+fn inline_math_renders_as_image_if_it_fits_a_row() {
+    for mode in ["small", "all"] {
+        let args = ["--kitty", "--md-image", mode];
+
+        let short = render_md("a $x^2$ b\n", &args);
+        assert!(short.contains("\x1b_G"), "{mode}");
+
+        let tall = render_md("a $\\dfrac{a}{b}$ b\n", &args);
+        assert!(!tall.contains("\x1b_G"), "{mode}");
+    }
+}

@@ -160,12 +160,8 @@ fn render_math<'a>(node: &'a AstNode<'a>, ctx: &mut AnsiContext) -> String {
         panic!()
     };
 
-    if display_math
-        && let Some(img) = ctx
-            .image_preprocessor
-            .mapper
-            .get(&block_key("math", literal))
-    {
+    let lang = if display_math { "math" } else { "inline" };
+    if let Some(img) = ctx.image_preprocessor.mapper.get(&block_key(lang, literal)) {
         return img.placeholder.clone();
     }
 
