@@ -43,13 +43,11 @@ impl MarkdownifyInput {
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, ParsingError> {
         let path = path.as_ref();
         let bytes = std::fs::read(path).map_err(ParsingError::UnreadableFile)?;
+        let compressed = infer::archive::is_gz(&bytes) || infer::archive::is_xz(&bytes);
         let mut input = Self::from_bytes(bytes, path.to_string_lossy().to_string())?;
 
         input.path = Some(path.to_path_buf());
-        input.ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase());
+        input.ext = content_ext(path, compressed).map(|e| e.to_lowercase());
         Ok(input)
     }
 
@@ -247,6 +245,17 @@ impl MarkdownifyInput {
             }
         }
     }
+}
+
+/// The extension a file's content goes by. A decompressed file goes by the one
+/// under its gz or xz, so notes.md.gz reads as md.
+pub fn content_ext(path: &Path, decompressed: bool) -> Option<String> {
+    let ext = path.extension()?.to_string_lossy();
+    if decompressed && (ext.eq_ignore_ascii_case("gz") || ext.eq_ignore_ascii_case("xz")) {
+        let inner = Path::new(path.file_stem()?).extension()?;
+        return Some(inner.to_string_lossy().into_owned());
+    }
+    Some(ext.into_owned())
 }
 
 // from the image crate, since its the only ones supported by the image crate, which most likely
@@ -479,6 +488,20 @@ mod tests {
     fn html_fence_is_longer_than_backtick_runs_in_the_file() {
         let out = convert_with_ext(b"<pre>````</pre>", "html");
         assert_eq!(out, "`````html\n<pre>````</pre>\n`````");
+    }
+
+    #[test]
+    fn compressed_file_is_read_by_the_extension_under_gz() {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, b"name,age\nalice,30\n").unwrap();
+        let path = std::env::temp_dir().join(format!("markdownify-{}.csv.gz", std::process::id()));
+        std::fs::write(&path, encoder.finish().unwrap()).unwrap();
+
+        let input = MarkdownifyInput::from_path(&path);
+        std::fs::remove_file(&path).unwrap();
+        let input = input.unwrap();
+        assert_eq!(input.ext.as_deref(), Some("csv"));
+        assert!(input.convert().unwrap().starts_with("| name | age |"));
     }
 
     #[test]

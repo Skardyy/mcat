@@ -191,8 +191,10 @@ impl McatFile {
     pub fn from_path(path: impl AsRef<Path>, decompress: bool) -> Result<Self> {
         let path = path.as_ref();
         let pathbuf = path.to_path_buf();
-        let ext = path.extension().map(|v| v.to_string_lossy().to_string());
         let bytes = fs::read(path)?;
+        let decompressed =
+            decompress && (infer::archive::is_gz(&bytes) || infer::archive::is_xz(&bytes));
+        let ext = markdownify::content_ext(path, decompressed);
 
         let s = Self::from_bytes(bytes, Some(pathbuf), ext, None, decompress)?;
         info!(path = %path.display(), kind = ?s.kind, "loaded file");

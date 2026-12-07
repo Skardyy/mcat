@@ -311,3 +311,25 @@ fn html_aligns_inline_math_to_the_baseline() {
     let block = render_md("$$x$$\n", &["--output", "html"]);
     assert!(!block.contains("style=\"vertical-align: -"));
 }
+
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn compressed_file_is_read_by_the_extension_under_gz() {
+    for (suffix, source, expected) in [
+        (".md.gz", "# Title\n", "# Title"),
+        (".csv.gz", "name,age\nalice,30\n", "| name | age |"),
+    ] {
+        let mut file = Builder::new().suffix(suffix).tempfile().unwrap();
+        file.write_all(&gzip(source.as_bytes())).unwrap();
+        let shown = stdout_of(headless_mcat().args(["-o", "md"]).arg(file.path()));
+        assert!(
+            shown.starts_with(expected) && !shown.contains("```"),
+            "{suffix}: {shown}"
+        );
+    }
+}
