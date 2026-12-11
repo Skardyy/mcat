@@ -17,6 +17,7 @@
 - fix(markdownify): escape pipes and line breaks in table cells (#121, @jayhemnani9910)
 - fix(markdownify): keep line breaks and tabs in docx and pptx (#120, @jayhemnani9910)
 - fix(markdownify): keep backticks in a file inside its code block (#123, @Rajvira10)
+- fix(markdownify): keep merged table cells in their columns (#127, @jayhemnani9910)
 
 ## V0.6.9
 
