@@ -31,6 +31,8 @@ struct DocxContext {
     run_buf: String,
     in_table: bool,
     in_cell: bool,
+    // grid columns the current cell spans (w:gridSpan)
+    cell_span: usize,
     table_rows: Vec<Vec<String>>,
     current_row: Vec<String>,
     active_hyperlink_rid: Option<String>,
@@ -60,6 +62,7 @@ impl DocxContext {
             run_buf: String::new(),
             in_table: false,
             in_cell: false,
+            cell_span: 1,
             table_rows: Vec::new(),
             current_row: Vec::new(),
             active_hyperlink_rid: None,
@@ -334,6 +337,7 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                 }
                 b"w:tc" => {
                     ctx.in_cell = true;
+                    ctx.cell_span = 1;
                     ctx.current_row.push(String::new());
                 }
                 b"w:hyperlink" => {
@@ -353,6 +357,11 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
             },
 
             Ok(Event::Empty(e)) => match e.name().as_ref() {
+                b"w:gridSpan" if ctx.in_cell => {
+                    if let Some(val) = get_attr(&e, b"w:val", &reader) {
+                        ctx.cell_span = val.parse().unwrap_or(1);
+                    }
+                }
                 b"w:b" => {
                     ctx.run.bold = match get_attr(&e, b"w:val", &reader).as_deref() {
                         Some(v) => v == "true",
@@ -461,6 +470,10 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                 }
                 b"w:tc" => {
                     ctx.in_cell = false;
+                    // a merged cell still takes the columns it spans
+                    for _ in 1..ctx.cell_span {
+                        ctx.current_row.push(String::new());
+                    }
                 }
                 b"w:tr" => {
                     ctx.table_rows.push(std::mem::take(&mut ctx.current_row));
@@ -585,6 +598,29 @@ mod tests {
         )
         .unwrap();
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn merged_cell_keeps_its_columns() {
+        let cell = |text: &str| format!("<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>");
+        let md = parse_docx(
+            docx_with_body(&format!(
+                "<w:tbl><w:tr>{}{}{}{}</w:tr>\
+                 <w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr>\
+                 <w:p><w:r><w:t>North</w:t></w:r></w:p></w:tc>{}{}</w:tr></w:tbl>",
+                cell("Region"),
+                cell("Q1"),
+                cell("Q2"),
+                cell("Q3"),
+                cell("120"),
+                cell("130"),
+            )),
+            true,
+        )
+        .unwrap();
+        let row = md.lines().find(|l| l.contains("North")).unwrap();
+        assert_eq!(row.matches('|').count(), 5, "wrong column count: {md:?}");
+        assert!(row.ends_with("| 120 | 130 |"), "cells shifted: {md:?}");
     }
 
     #[test]

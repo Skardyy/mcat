@@ -357,7 +357,7 @@ pub fn parse_opendoc(content: impl AsRef<[u8]>, inline: bool) -> Result<String, 
                 b"table:table-row" => {
                     ctx.current_row.clear();
                 }
-                b"table:table-cell" => {
+                b"table:table-cell" | b"table:covered-table-cell" => {
                     ctx.in_cell = true;
                     ctx.current_row.push(String::new());
                 }
@@ -382,6 +382,10 @@ pub fn parse_opendoc(content: impl AsRef<[u8]>, inline: bool) -> Result<String, 
                 }
                 b"text:tab" => {
                     ctx.push_text("\t");
+                }
+                // empty cells, and the cells a merged cell covers
+                b"table:table-cell" | b"table:covered-table-cell" => {
+                    ctx.current_row.push(String::new());
                 }
                 b"draw:image" => {
                     if let Some(href) = get_attr(&e, b"xlink:href", &reader)
@@ -457,7 +461,7 @@ pub fn parse_opendoc(content: impl AsRef<[u8]>, inline: bool) -> Result<String, 
                 b"table:table-row" => {
                     ctx.table_rows.push(std::mem::take(&mut ctx.current_row));
                 }
-                b"table:table-cell" => {
+                b"table:table-cell" | b"table:covered-table-cell" => {
                     ctx.in_cell = false;
                 }
                 _ => {}
@@ -487,6 +491,62 @@ mod tests {
 
     fn parse() -> String {
         parse_opendoc(FIXTURE, true).expect("fixture should parse without error")
+    }
+
+    fn odt_with_body(body: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <office:document-content \
+             xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+             xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
+             xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\">\
+             <office:body><office:text>{body}</office:text></office:body>\
+             </office:document-content>"
+        )
+        .unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn merged_cells_keep_their_columns() {
+        let cell =
+            |text: &str| format!("<table:table-cell><text:p>{text}</text:p></table:table-cell>");
+        let md = parse_opendoc(
+            odt_with_body(&format!(
+                "<table:table><table:table-row>{}{}{}</table:table-row>\
+                 <table:table-row><table:table-cell table:number-columns-spanned=\"2\">\
+                 <text:p>North</text:p></table:table-cell><table:covered-table-cell/>{}</table:table-row>\
+                 <table:table-row><table:table-cell table:number-rows-spanned=\"2\">\
+                 <text:p>East</text:p></table:table-cell>{}{}</table:table-row>\
+                 <table:table-row><table:covered-table-cell/>{}{}</table:table-row></table:table>",
+                cell("Region"),
+                cell("Q1"),
+                cell("Q2"),
+                cell("120"),
+                cell("10"),
+                cell("11"),
+                cell("20"),
+                cell("21"),
+            )),
+            true,
+        )
+        .unwrap();
+        let rows: Vec<&str> = md.lines().filter(|l| l.starts_with('|')).collect();
+        assert!(
+            rows.iter().all(|r| r.matches('|').count() == 4),
+            "wrong column count: {md:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.ends_with("| 120 |") && r.contains("North")),
+            "{md:?}"
+        );
+        assert!(rows.iter().any(|r| r.ends_with("| 20 | 21 |")), "{md:?}");
     }
 
     #[test]
