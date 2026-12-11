@@ -5,7 +5,6 @@ description = "markitdown in rust - convert various document and files into mark
 keywords = ["conversion", "document", "markdown", "markitdown", "parser"]
 categories = ["parser-implementations", "text-processing"]
 repository = "https://github.com/Skardyy/mcat"
-homepage = "https://github.com/Skardyy/mcat"
 documentation = "https://github.com/Skardyy/mcat"
 license = "MIT"
 readme = "README.md"
