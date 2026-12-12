@@ -1,6 +1,6 @@
 ## V0.7.0 (SRC)
 
-- BREAKING: removed `--style-html` / `MCAT_STYLE_HTML`, html output is now always styled
+- chore!: removed `--style-html` / `MCAT_STYLE_HTML`, html output is now always styled
 - feat(core): render latex math natively, no tectonic or pdflatex needed for formulas
 - feat(core): show latex math files as an image by default
 - feat(markdown_viewer): add latex math support, both block and inline
@@ -18,6 +18,7 @@
 - fix(markdownify): keep line breaks and tabs in docx and pptx (#120, @jayhemnani9910)
 - fix(markdownify): keep backticks in a file inside its code block (#123, @Rajvira10)
 - fix(markdownify): keep merged table cells in their columns (#127, @jayhemnani9910)
+- fix(markdownify): strip xz/gz ext when decompressing, #126
 
 ## V0.6.9
 
