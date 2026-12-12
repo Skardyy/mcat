@@ -219,18 +219,21 @@ impl McatFile {
         id: Option<String>,
         decompress: bool,
     ) -> Result<Self> {
-        let bytes: Vec<u8> = if decompress && infer::archive::is_gz(&bytes) {
-            let mut decoder = GzDecoder::new(bytes.as_slice());
+        let (bytes, decompressed) = if decompress && infer::archive::is_gz(&bytes) {
             let mut out = Vec::new();
-            decoder.read_to_end(&mut out)?;
-            out
+            GzDecoder::new(bytes.as_slice()).read_to_end(&mut out)?;
+            (out, true)
         } else if decompress && infer::archive::is_xz(&bytes) {
-            let mut decoder = XzReader::new(bytes.as_slice(), true);
             let mut out = Vec::new();
-            decoder.read_to_end(&mut out)?;
-            out
+            XzReader::new(bytes.as_slice(), true).read_to_end(&mut out)?;
+            (out, true)
         } else {
-            bytes
+            (bytes, false)
+        };
+
+        let ext = match &path {
+            Some(p) if decompressed => ext_under_compression(p),
+            _ => ext,
         };
         let kind = McatKind::detect(Some(&bytes), ext.as_deref()).unwrap_or_default();
 
@@ -555,4 +558,13 @@ fn pad_to_cells(img: &DynamicImage, wininfo: &Wininfo) -> Result<DynamicImage> {
         whole_cells(img.width(), cell_width),
         whole_cells(img.height(), cell_height),
     )
+}
+
+fn ext_under_compression(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("gz") || ext.eq_ignore_ascii_case("xz") {
+        ext_under_compression(Path::new(path.file_stem()?))
+    } else {
+        Some(ext.to_owned())
+    }
 }
