@@ -19,6 +19,7 @@
 - fix(markdownify): keep backticks in a file inside its code block (#123, @Rajvira10)
 - fix(markdownify): keep merged table cells in their columns (#127, @jayhemnani9910)
 - fix(markdownify): strip xz/gz ext when decompressing, #126
+- fix(markdownify): improve the csv delimiter sniffer, #125
 
 ## V0.6.9
 

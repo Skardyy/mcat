@@ -1,17 +1,31 @@
-use std::io::{BufRead, Cursor};
+use std::io::Cursor;
 
 use calamine::{Data, Reader};
 
 use crate::error::ParsingError;
 
-fn detect_delimiter(line: &str) -> u8 {
-    let candidates = [',', ';', '\t', '|'];
-    candidates
-        .iter()
-        .map(|&c| (c, line.matches(c).count()))
-        .max_by_key(|&(_, count)| count)
-        .map(|(c, _)| c as u8)
-        .unwrap_or(b',')
+/// The delimiter that gives the most rows the same number of columns (more than one).
+/// Falls back to a comma.
+fn detect_delimiter(content: &[u8]) -> u8 {
+    (*b",;\t|")
+        .into_iter()
+        .map(|delim| {
+            let widths: Vec<usize> = csv::ReaderBuilder::new()
+                .delimiter(delim)
+                .has_headers(false)
+                .from_reader(content)
+                .records()
+                .take(20)
+                .map_while(Result::ok)
+                .map(|r| r.len())
+                .collect();
+            let first = widths.first().copied().unwrap_or(0);
+            let same = widths.iter().filter(|&&w| w == first).count();
+            (delim, first, same)
+        })
+        .filter(|&(_, columns, _)| columns > 1)
+        .max_by_key(|&(_, columns, same)| (same, columns))
+        .map_or(b',', |(delim, _, _)| delim)
 }
 
 /// Turns headers + rows into a markdown table string.
@@ -94,16 +108,10 @@ fn cell_text(cell: &Data) -> String {
 }
 
 pub fn parse_csv(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {
-    let mut cursor = Cursor::new(&content);
-    let mut first_line = String::new();
-    cursor.read_line(&mut first_line)?;
-
-    let delimiter = detect_delimiter(&first_line);
-    cursor.set_position(0);
-
+    let bytes = content.as_ref();
     let mut reader = csv::ReaderBuilder::new()
-        .delimiter(delimiter)
-        .from_reader(cursor);
+        .delimiter(detect_delimiter(bytes))
+        .from_reader(bytes);
 
     let headers = reader
         .headers()
@@ -123,6 +131,8 @@ pub fn parse_csv(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {
 
 #[cfg(test)]
 mod tests {
+    use crate::sheets::detect_delimiter;
+
     use super::{cell_text, to_markdown_table};
     use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
 
@@ -142,5 +152,69 @@ mod tests {
             to_markdown_table(&headers, &rows),
             "| name | address |\n|---|---|\n| Jane \\| Doe | 12 Main St<br>Springfield |\n"
         );
+    }
+
+    #[test]
+    fn delimiter_is_detected_in_hard_files() {
+        for (name, content, expected) in [
+            (
+                "other delimiters inside quotes",
+                "\"a;b;c\",x\n\"d;e;f\",y\n",
+                b',',
+            ),
+            (
+                "decimal commas",
+                "name;price\nbob;1,5\namy;2,75\nzed;10,25\n",
+                b';',
+            ),
+            (
+                "thousands separators in quotes",
+                "item;price\nbob;\"1,234\"\namy;\"2,500\"\n",
+                b';',
+            ),
+            (
+                "commas in free text",
+                "name\tnote\nbob\thi, there, you\namy\tok, fine, then, bye\n",
+                b'\t',
+            ),
+            (
+                "commas and semicolons in free text",
+                "id|text\n1|a, b; c, d\n2|e; f, g; h\n",
+                b'|',
+            ),
+            (
+                "quoted header full of commas",
+                "id;\"a, b, c, d, e\"\n1;x\n2;y\n",
+                b';',
+            ),
+            (
+                "escaped quotes",
+                "name,quote\nbob,\"he said \"\"a;b;c\"\"\"\namy,\"x\"\"y\"\n",
+                b',',
+            ),
+            (
+                "newline inside a quoted field",
+                "name;note\nbob;\"line one,\nline two, more\"\namy;ok\n",
+                b';',
+            ),
+            ("crlf line endings", "a;b;c\r\n1;2;3\r\n4;5;6\r\n", b';'),
+            ("byte order mark", "\u{feff}a;b;c\n1;2;3\n", b';'),
+            ("trailing delimiters", "a|b|\n1|2|\n3|4|\n", b'|'),
+            ("ragged rows", "a;b;c\n1;2\n4;5;6\n", b';'),
+            ("blank lines at the end", "a\tb\n1\t2\n\n\n", b'\t'),
+            (
+                "single column, commas only in quotes",
+                "\"a, b\"\n\"c, d\"\n",
+                b',',
+            ),
+            ("single column", "name\nbob\namy\n", b','),
+            ("empty", "", b','),
+        ] {
+            assert_eq!(detect_delimiter(content.as_bytes()), expected, "{name}");
+        }
+
+        // more rows than the sample covers
+        let long = format!("a;b;c\n{}", "1;2;3\n".repeat(100));
+        assert_eq!(detect_delimiter(long.as_bytes()), b';');
     }
 }
