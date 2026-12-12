@@ -1,4 +1,4 @@
-## V0.7.0 (SRC)
+## V0.7.0
 
 - chore!: removed `--style-html` / `MCAT_STYLE_HTML`, html output is now always styled
 - feat(core): render latex math natively, no tectonic or pdflatex needed for formulas
