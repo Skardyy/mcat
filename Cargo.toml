@@ -31,6 +31,7 @@ ffmpeg-sidecar = { version = "2.7.0", default-features = false }
 fontdb = "0.23.0"
 futures = "0.3.34"
 hayro = "0.7.1"
+heifer = { version = "1.6", default-features = false, features = ["heic", "avif", "image"] }
 ignore = "0.4.33"
 image = { version = "0.25.10", default-features = false }
 indicatif = "0.18.6"
