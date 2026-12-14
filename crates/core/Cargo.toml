@@ -81,7 +81,7 @@ name = "mcat-musl"
 
 [features]
 default = []
-avif = ["image/avif-native"]
+avif = []
 
 [dependencies]
 anyhow.workspace = true
@@ -98,6 +98,7 @@ flate2.workspace = true
 fontdb.workspace = true
 futures.workspace = true
 hayro.workspace = true
+heifer.workspace = true
 ignore.workspace = true
 image = { workspace = true, features = [
   "bmp",
