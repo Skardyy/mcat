@@ -776,7 +776,7 @@ fn render_table<'a>(node: &'a AstNode<'a>, ctx: &mut AnsiContext) -> String {
                 result.push('\n');
             }
 
-            if row_idx == 0 {
+            if row_idx == 0 || row_idx + 1 < rows.len() {
                 result.push_str(&middle_border);
                 result.push('\n');
             }
