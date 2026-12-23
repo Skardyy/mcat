@@ -166,6 +166,15 @@ fn get_attr(
     None
 }
 
+/// Whether a property such as `<w:b/>` is switched on. Without `w:val` it is, and
+/// `w:val` can be `1`, `true` or `on`, or the line style for `w:u`.
+fn is_on(e: &quick_xml::events::BytesStart, reader: &Reader<impl BufRead>) -> bool {
+    !matches!(
+        get_attr(e, b"w:val", reader).as_deref(),
+        Some("0" | "false" | "off" | "none")
+    )
+}
+
 fn load_relationships(archive: &mut ZipArchive<Cursor<&[u8]>>) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let mut xml = String::new();
@@ -362,26 +371,18 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                         ctx.cell_span = val.parse().unwrap_or(1);
                     }
                 }
-                b"w:b" => {
-                    ctx.run.bold = match get_attr(&e, b"w:val", &reader).as_deref() {
-                        Some(v) => v == "true",
-                        None => true,
-                    };
+                // Only inside a run: `w:pPr/w:rPr` formats the paragraph mark, not the text.
+                b"w:b" if ctx.in_run => {
+                    ctx.run.bold = is_on(&e, &reader);
                 }
-                b"w:i" => {
-                    ctx.run.italics = match get_attr(&e, b"w:val", &reader).as_deref() {
-                        Some(v) => v == "true",
-                        None => true,
-                    };
+                b"w:i" if ctx.in_run => {
+                    ctx.run.italics = is_on(&e, &reader);
                 }
-                b"w:strike" => {
-                    ctx.run.strike = match get_attr(&e, b"w:val", &reader).as_deref() {
-                        Some(v) => v == "true",
-                        None => true,
-                    };
+                b"w:strike" if ctx.in_run => {
+                    ctx.run.strike = is_on(&e, &reader);
                 }
-                b"w:u" => {
-                    ctx.run.underline = true;
+                b"w:u" if ctx.in_run => {
+                    ctx.run.underline = is_on(&e, &reader);
                 }
                 b"w:pStyle" => {
                     if let Some(val) = get_attr(&e, b"w:val", &reader) {
@@ -621,6 +622,54 @@ mod tests {
         let row = md.lines().find(|l| l.contains("North")).unwrap();
         assert_eq!(row.matches('|').count(), 5, "wrong column count: {md:?}");
         assert!(row.ends_with("| 120 | 130 |"), "cells shifted: {md:?}");
+    }
+
+    #[test]
+    fn run_properties_can_be_switched_on_and_off() {
+        let run = |props: &str| {
+            parse_docx(
+                docx_with_body(&format!(
+                    "<w:p><w:r><w:rPr>{props}</w:rPr><w:t>word</w:t></w:r></w:p>"
+                )),
+                true,
+            )
+            .unwrap()
+        };
+        for (tag, styled) in [
+            ("b", "**word**"),
+            ("i", "*word*"),
+            ("strike", "~~word~~"),
+            ("u", "<u>word</u>"),
+        ] {
+            for on in ["1", "true", "on"] {
+                let props = format!("<w:{tag} w:val=\"{on}\"/>");
+                assert_eq!(run(&props).trim(), styled, "{props}");
+            }
+            for off in ["0", "false", "off"] {
+                let props = format!("<w:{tag} w:val=\"{off}\"/>");
+                assert_eq!(run(&props).trim(), "word", "{props}");
+            }
+        }
+        assert_eq!(run("<w:u w:val=\"single\"/>").trim(), "<u>word</u>");
+        assert_eq!(run("<w:u w:val=\"none\"/>").trim(), "word");
+    }
+
+    #[test]
+    fn paragraph_mark_formatting_is_not_applied_to_the_text() {
+        let mark = "<w:pPr><w:rPr><w:b/><w:i/><w:strike/><w:u w:val=\"single\"/></w:rPr></w:pPr>";
+        let md = parse_docx(
+            docx_with_body(&format!(
+                "<w:p>{mark}<w:r><w:t>same paragraph</w:t></w:r></w:p>\
+                 <w:p>{mark}</w:p>\
+                 <w:p><w:r><w:t>next paragraph</w:t></w:r></w:p>"
+            )),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            md.split_whitespace().collect::<Vec<_>>().join(" "),
+            "same paragraph next paragraph"
+        );
     }
 
     #[test]
