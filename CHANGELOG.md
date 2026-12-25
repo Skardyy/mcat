@@ -1,7 +1,8 @@
 ## Src
 
-- fix(markdown_viewer): draw separators between table rows
-- fix(core): change the default pager to `less -r -+F`
+- fix(markdownify): read bold, italic, strike and underline of docx runs correctly (#132, @imeerkhurram)
+- fix(markdown_viewer): draw separators between table rows (#130, @mhduiy)
+- fix(core): change the default pager to `less -r -+F` (#131)
 
 ## V0.7.0
 
