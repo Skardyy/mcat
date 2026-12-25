@@ -1,5 +1,6 @@
 ## Src
 
+- fix(markdownify): keep the paragraphs of a table cell apart (#133, @Claniel)
 - feat(mcat): handle errors like bat/cat, printing them and continuing the rest of the files
 - chore(mcat)!: removing the interactive picker
 - fix(markdownify): read bold, italic, strike and underline of docx runs correctly (#132, @imeerkhurram)
