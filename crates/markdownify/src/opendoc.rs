@@ -38,6 +38,8 @@ struct OpendocContext {
 
     in_table: bool,
     in_cell: bool,
+    // no text yet in the current paragraph of the cell
+    at_cell_para_start: bool,
     table_rows: Vec<Vec<String>>,
     current_row: Vec<String>,
 
@@ -62,6 +64,7 @@ impl OpendocContext {
             next_item_is_list_para: false,
             in_table: false,
             in_cell: false,
+            at_cell_para_start: true,
             table_rows: Vec::new(),
             current_row: Vec::new(),
             para_buf: String::new(),
@@ -100,7 +103,7 @@ impl OpendocContext {
     fn push_text(&mut self, text: &str) {
         if self.in_cell {
             if let Some(last) = self.current_row.last_mut() {
-                last.push_str(text);
+                sheets::push_cell_text(last, &mut self.at_cell_para_start, text);
             }
         } else if self.active_link_href.is_some() {
             self.link_text.push_str(text);
@@ -110,6 +113,15 @@ impl OpendocContext {
     }
 
     fn flush_para(&mut self) {
+        // the text is already in the cell
+        if self.in_cell {
+            self.at_cell_para_start = true;
+            self.next_item_is_list_para = false;
+            self.in_heading = None;
+            self.in_para = false;
+            return;
+        }
+
         let text = std::mem::take(&mut self.para_buf);
         let trimmed = text.trim();
 
@@ -359,6 +371,7 @@ pub fn parse_opendoc(content: impl AsRef<[u8]>, inline: bool) -> Result<String, 
                 }
                 b"table:table-cell" | b"table:covered-table-cell" => {
                     ctx.in_cell = true;
+                    ctx.at_cell_para_start = true;
                     ctx.current_row.push(String::new());
                 }
                 b"draw:image" => {
@@ -547,6 +560,33 @@ mod tests {
             "{md:?}"
         );
         assert!(rows.iter().any(|r| r.ends_with("| 20 | 21 |")), "{md:?}");
+    }
+
+    #[test]
+    fn paragraphs_of_a_cell_get_their_own_lines() {
+        let row = |cell: &str| {
+            format!(
+                "<table:table-row><table:table-cell>{cell}</table:table-cell></table:table-row>"
+            )
+        };
+        // the second cell is indented, the third one is a list
+        let md = parse_opendoc(
+            odt_with_body(&format!(
+                "<table:table>{}{}{}</table:table><text:p>After</text:p>",
+                row("<text:p>Contact</text:p>"),
+                row("\n  <text:p>Jane Doe</text:p>\n  <text:p/>\n  <text:p>12 Main St</text:p>\n"),
+                row(
+                    "<text:list><text:list-item><text:p>Tea</text:p></text:list-item>\
+                     <text:list-item><text:p>Milk</text:p></text:list-item></text:list>"
+                ),
+            )),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            md,
+            "| Contact |\n|---|\n| Jane Doe<br>12 Main St |\n| Tea<br>Milk |\n\nAfter"
+        );
     }
 
     #[test]

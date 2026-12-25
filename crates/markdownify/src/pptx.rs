@@ -44,6 +44,8 @@ struct PptxContext {
     table_rows: Vec<Vec<String>>,
     current_row: Vec<String>,
     in_cell: bool,
+    // no text yet in the current paragraph of the cell
+    at_cell_para_start: bool,
     cell_text: String,
 
     para_buf: String,
@@ -73,6 +75,7 @@ impl PptxContext {
             table_rows: Vec::new(),
             current_row: Vec::new(),
             in_cell: false,
+            at_cell_para_start: true,
             cell_text: String::new(),
             para_buf: String::new(),
             relationships,
@@ -108,7 +111,7 @@ impl PptxContext {
 
     fn push_run_text(&mut self, styled: &str, raw: &str) {
         if self.in_cell {
-            self.cell_text.push_str(styled);
+            sheets::push_cell_text(&mut self.cell_text, &mut self.at_cell_para_start, styled);
         } else if let Some(ref mut buf) = self.hlink_run_text {
             buf.push_str(raw.trim());
         } else {
@@ -498,6 +501,7 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
                 }
                 b"a:tc" if ctx.in_table => {
                     ctx.in_cell = true;
+                    ctx.at_cell_para_start = true;
                     ctx.cell_text.clear();
                 }
                 b"a:blip" => {
@@ -604,6 +608,9 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
                 }
                 b"a:p" if ctx.in_tx_body => {
                     ctx.flush_para();
+                }
+                b"a:p" if ctx.in_cell => {
+                    ctx.at_cell_para_start = true;
                 }
                 b"a:tbl" => {
                     ctx.flush_table();
@@ -876,6 +883,23 @@ mod tests {
         let md = parse();
         assert!(!md.contains("<p:"), "PresentationML leaked");
         assert!(!md.contains("<a:"), "DrawingML leaked");
+    }
+
+    #[test]
+    fn paragraphs_of_a_cell_get_their_own_lines() {
+        let row = |paras: &str| format!("<a:tr><a:tc><a:txBody>{paras}</a:txBody></a:tc></a:tr>");
+        let xml = format!(
+            "<p:sld><p:cSld><p:spTree><p:graphicFrame><a:tbl>{}{}</a:tbl></p:graphicFrame>\
+             </p:spTree></p:cSld></p:sld>",
+            row("<a:p><a:r><a:t>Contact</a:t></a:r></a:p>"),
+            row("<a:p><a:r><a:t>Jane Doe</a:t></a:r></a:p><a:p/>\
+                 <a:p><a:r><a:t>12 Main St</a:t></a:r></a:p>"),
+        );
+        let md = parse_slide(&xml, PptxContext::new(HashMap::new(), HashMap::new(), true)).unwrap();
+        assert!(
+            md.contains("| Jane Doe<br>12 Main St |"),
+            "paragraphs run together: {md:?}"
+        );
     }
 
     #[test]

@@ -53,6 +53,21 @@ pub fn to_markdown_table(headers: &[String], rows: &[Vec<String>]) -> String {
     output
 }
 
+/// Adds text to the table cell of a document. Every paragraph of the cell gets its own
+/// line, the blank ones are left out.
+pub(crate) fn push_cell_text(cell: &mut String, at_para_start: &mut bool, text: &str) {
+    if *at_para_start {
+        if text.trim().is_empty() {
+            return;
+        }
+        if !cell.is_empty() {
+            cell.push('\n');
+        }
+        *at_para_start = false;
+    }
+    cell.push_str(text);
+}
+
 /// A `|` or a line break inside a cell would end the cell or the row.
 fn join_cells(cells: &[String]) -> String {
     cells

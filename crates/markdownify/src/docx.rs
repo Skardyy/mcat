@@ -31,6 +31,8 @@ struct DocxContext {
     run_buf: String,
     in_table: bool,
     in_cell: bool,
+    // no text yet in the current paragraph of the cell
+    at_cell_para_start: bool,
     // grid columns the current cell spans (w:gridSpan)
     cell_span: usize,
     table_rows: Vec<Vec<String>>,
@@ -62,6 +64,7 @@ impl DocxContext {
             run_buf: String::new(),
             in_table: false,
             in_cell: false,
+            at_cell_para_start: true,
             cell_span: 1,
             table_rows: Vec::new(),
             current_row: Vec::new(),
@@ -99,7 +102,7 @@ impl DocxContext {
             if self.in_cell
                 && let Some(last) = self.current_row.last_mut()
             {
-                last.push_str(text);
+                sheets::push_cell_text(last, &mut self.at_cell_para_start, text);
                 return;
             }
             self.current_row.push(text.to_string());
@@ -110,6 +113,7 @@ impl DocxContext {
 
     fn end_paragraph(&mut self) {
         if self.in_table {
+            self.at_cell_para_start = true;
             return;
         }
         if self.para.indent == -1 {
@@ -346,6 +350,7 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                 }
                 b"w:tc" => {
                     ctx.in_cell = true;
+                    ctx.at_cell_para_start = true;
                     ctx.cell_span = 1;
                     ctx.current_row.push(String::new());
                 }
@@ -622,6 +627,29 @@ mod tests {
         let row = md.lines().find(|l| l.contains("North")).unwrap();
         assert_eq!(row.matches('|').count(), 5, "wrong column count: {md:?}");
         assert!(row.ends_with("| 120 | 130 |"), "cells shifted: {md:?}");
+    }
+
+    #[test]
+    fn paragraphs_of_a_cell_get_their_own_lines() {
+        let para = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let md = parse_docx(
+            docx_with_body(&format!(
+                "<w:tbl><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr>\
+                 <w:tr><w:tc>{}<w:p/>{}</w:tc><w:tc><w:p/>{}</w:tc></w:tr></w:tbl>{}",
+                para("Contact"),
+                para("Phone"),
+                para("Jane Doe"),
+                para("12 Main St"),
+                para("555"),
+                para("After"),
+            )),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            md,
+            "| Contact | Phone |\n|---|---|\n| Jane Doe<br>12 Main St | 555 |\n\nAfter\n\n"
+        );
     }
 
     #[test]
