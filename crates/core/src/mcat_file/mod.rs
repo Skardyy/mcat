@@ -199,6 +199,14 @@ impl McatFile {
         Ok(s)
     }
 
+    /// what to call the file in messages
+    pub fn name(&self) -> String {
+        match &self.path {
+            Some(path) => path.display().to_string(),
+            None => self.id.clone().unwrap_or_default(),
+        }
+    }
+
     pub fn from_image(img: DynamicImage, path: Option<PathBuf>, id: Option<String>) -> Self {
         let mut buf = Vec::new();
         img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Pnm)

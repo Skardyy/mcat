@@ -110,6 +110,10 @@ impl FileTree {
     }
 
     pub fn render(self) -> Result<String, ParsingError> {
+        if self.files.is_empty() {
+            return Ok(String::new());
+        }
+
         let mut output = String::new();
         output.push_str("```file-tree\n");
         self.render_tree(&mut output);

@@ -13,12 +13,13 @@ mod themes;
 use anyhow::{Context, Result};
 use clap::{Command, CommandFactory, Parser};
 use clap_complete::{Generator, generate};
-use config::McatConfig;
+use config::{ColorMode, McatConfig};
 use crossterm::tty::IsTty;
 use dirs::home_dir;
 use rasteroid::RasterEncoder;
 use scrapy::MediaScrapeOptions;
 use std::io::Write;
+use std::{fmt::Display, io::IsTerminal, process::ExitCode};
 use std::{
     io::{BufWriter, Read},
     path::Path,
@@ -37,7 +38,7 @@ fn print_completions<G: Generator>(gene: G, cmd: &mut Command) {
     );
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let stdin_streamed = !std::io::stdin().is_tty();
     if stdin_streamed {
         unsafe { std::env::set_var("MCAT_STDIN_PIPED", "true") };
@@ -81,7 +82,7 @@ fn main() -> Result<()> {
         print_completions(shell, &mut cmd);
     }
     if fn_and_leave {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     // if ls
@@ -93,7 +94,7 @@ fn main() -> Result<()> {
         let d = ".".to_string();
         let input = config.input.get(1).cloned().unwrap_or(d);
         lsix::lsix(input, &mut out, config)?;
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     let mut files: Vec<McatFile> = Vec::new();
@@ -113,6 +114,7 @@ fn main() -> Result<()> {
         files.push(file);
     }
 
+    let mut failed = false;
     let scraper_opts = MediaScrapeOptions::default();
     for i in config.input.iter() {
         if i.starts_with("https://") || i.starts_with("http://") {
@@ -122,21 +124,26 @@ fn main() -> Result<()> {
                 config.bar.as_ref(),
             )) {
                 Ok(f) => files.push(f),
-                Err(e) => eprintln!("{i}: {}", e),
+                Err(e) => {
+                    report_failure(&config, i, e);
+                    failed = true;
+                }
             }
         } else {
             let i = expand_tilde(i);
             let path = Path::new(&i);
-            if !path.exists() {
-                eprintln!("{} doesn't exists", path.display());
-                std::process::exit(1);
+            let file = if path.is_dir() {
+                Err(anyhow::anyhow!("Is a directory"))
+            } else {
+                McatFile::from_path(path, true)
+            };
+            match file {
+                Ok(f) => files.push(f),
+                Err(e) => {
+                    report_failure(&config, path.display(), e);
+                    failed = true;
+                }
             }
-
-            if path.is_dir() {
-                eprintln!("mcat: {}: Is a directory", path.display());
-                std::process::exit(1);
-            }
-            files.push(McatFile::from_path(path, true)?);
         }
     }
 
@@ -144,14 +151,32 @@ fn main() -> Result<()> {
         for file in &files {
             writeln!(out, "kind: {:?}", file.kind)?;
         }
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     if !files.is_empty() {
-        catter::cat(files, &mut out, &config)?;
+        failed |= catter::cat(files, &mut out, &config)?;
     }
 
-    Ok(())
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+pub fn report_failure(config: &McatConfig, input: impl Display, error: impl Display) {
+    let color = match config.color {
+        ColorMode::Never => false,
+        ColorMode::Always => true,
+        ColorMode::Auto => std::io::stderr().is_terminal(),
+    };
+    let prefix = if color {
+        "\x1b[31m[mcat error]\x1b[0m"
+    } else {
+        "[mcat error]"
+    };
+    eprintln!("{prefix}: '{input}': {error}");
 }
 
 fn expand_tilde(path: &str) -> String {

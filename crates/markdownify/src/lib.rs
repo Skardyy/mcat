@@ -302,24 +302,33 @@ fn is_image(buffer: &[u8]) -> bool {
 
 /// Converts multiple files into one markdown string with a file tree header.
 /// Paths are made relative to their common root. Files without a path use their `id` instead.
-pub fn convert_files(files: Vec<MarkdownifyInput>) -> Result<String, ParsingError> {
+/// Files that fail to convert are left out, and returned with their errors.
+pub fn convert_files(
+    files: Vec<MarkdownifyInput>,
+) -> Result<(String, Vec<(String, ParsingError)>), ParsingError> {
     if files.is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), Vec::new()));
     }
+    let mut errors = Vec::new();
 
-    let files: Vec<MarkdownifyInput> = files
+    let files: Vec<(String, MarkdownifyInput)> = files
         .into_iter()
         .map(|mut f| {
+            // errors name the file as it was given
+            let name = match &f.path {
+                Some(p) => p.display().to_string(),
+                None => f.id.clone(),
+            };
             if let Some(p) = f.path {
                 f.path = p.canonicalize().ok();
             }
-            f
+            (name, f)
         })
         .collect();
 
     let common_root: PathBuf = files
         .iter()
-        .filter_map(|f| f.path.as_ref()?.parent().map(|p| p.to_path_buf()))
+        .filter_map(|(_, f)| f.path.as_ref()?.parent().map(|p| p.to_path_buf()))
         .fold(None::<PathBuf>, |acc, path| {
             Some(match acc {
                 None => path,
@@ -340,7 +349,7 @@ pub fn convert_files(files: Vec<MarkdownifyInput>) -> Result<String, ParsingErro
 
     let mut tree = FileTree::default();
 
-    for input in files {
+    for (name, input) in files {
         let key = input
             .path
             .as_ref()
@@ -352,11 +361,13 @@ pub fn convert_files(files: Vec<MarkdownifyInput>) -> Result<String, ParsingErro
             })
             .unwrap_or_else(|| input.id.clone());
 
-        let content = input.convert()?;
-        tree.add_file(key, content);
+        match input.convert() {
+            Ok(content) => tree.add_file(key, content),
+            Err(e) => errors.push((name, e)),
+        }
     }
 
-    tree.render()
+    Ok((tree.render()?, errors))
 }
 
 fn parse_text(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {

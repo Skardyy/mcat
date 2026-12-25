@@ -333,3 +333,39 @@ fn compressed_file_is_read_by_the_extension_under_it() {
         );
     }
 }
+
+#[test]
+fn bad_inputs_are_reported_and_the_rest_still_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good.md");
+    let bad = dir.path().join("bad.docx");
+    std::fs::write(&good, "# Title\n").unwrap();
+    std::fs::write(&bad, "not a zip").unwrap();
+    let missing = dir.path().join("missing.md");
+
+    for args in [&[][..], &["-o", "md"][..]] {
+        headless_mcat()
+            .args(args)
+            .args([dir.path(), &missing, &good])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains("Title"))
+            .stderr(predicate::str::contains("Is a directory"))
+            .stderr(predicate::str::contains("missing.md': "));
+    }
+
+    headless_mcat()
+        .args(["-o", "md"])
+        .args([&bad, &good])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("Title"))
+        .stderr(predicate::str::contains("bad.docx': "));
+
+    headless_mcat()
+        .args(["-o", "md"])
+        .arg(&bad)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("bad.docx': "));
+}

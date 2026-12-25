@@ -18,9 +18,12 @@ use crate::{
     image_viewer::{clear_screen, draw_frame, run_interactive_viewer, show_help_prompt},
     markdown_viewer,
     mcat_file::{McatFile, McatKind},
+    report_failure,
 };
 
-pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> Result<()> {
+/// returns true if any input was left out
+pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> Result<bool> {
+    let mut failed = false;
     let mf = files
         .first()
         .context("this is likely a bug, mcat cat command was passed with 0 files")?;
@@ -39,7 +42,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         for f in &files {
             out.write_all(&f.bytes)?;
         }
-        return Ok(());
+        return Ok(failed);
     }
 
     // interactive mode
@@ -50,17 +53,24 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         .unwrap_or(false)
     {
         if files.len() > 1 {
-            let images = files
+            let results: Vec<_> = files
                 .par_iter()
-                .map(|v| v.to_image(config, false, false))
-                .collect::<Result<Vec<_>>>()?;
+                .map(|v| (v.name(), v.to_image(config, false, false)))
+                .collect();
+            let (images, skipped) = skip_failed(config, results);
+            failed |= skipped;
 
-            interact_with_image(images, config, out)?;
-            return Ok(());
+            if !images.is_empty() {
+                interact_with_image(images, config, out)?;
+            }
+            return Ok(failed);
         }
-        let images = mf.to_album(config)?;
+        let result = mf.to_album(config);
+        let Some(images) = or_report(config, mf, result) else {
+            return Ok(true);
+        };
         interact_with_image(images, config, out)?;
-        return Ok(());
+        return Ok(failed);
     }
 
     let mcat_file = if files.len() > 1 {
@@ -72,16 +82,26 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         }
 
         // turns things that cannot be represented to images.
-        let files = files
+        let results: Vec<_> = files
             .into_par_iter()
-            .map(|v| v.into_markdown_friendly(config))
-            .collect::<Result<Vec<_>>>()?;
-
-        let files = files
-            .iter()
-            .map(|v| v.to_markdown_input(config.inline_images_in_md))
-            .collect::<Result<Vec<_>>>()?;
-        let md = markdownify::convert_files(files)?;
+            .map(|v| {
+                let name = v.name();
+                let input = v
+                    .into_markdown_friendly(config)
+                    .and_then(|v| v.to_markdown_input(config.inline_images_in_md));
+                (name, input)
+            })
+            .collect();
+        let (inputs, skipped) = skip_failed(config, results);
+        failed |= skipped;
+        let (md, errors) = markdownify::convert_files(inputs)?;
+        failed |= !errors.is_empty();
+        for (name, e) in errors {
+            report_failure(config, name, e);
+        }
+        if md.is_empty() {
+            return Ok(failed);
+        }
         &McatFile::from_bytes(md.into_bytes(), None, Some("md".to_owned()), None, true)?
     } else {
         mf
@@ -98,17 +118,26 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
     // converting
     match output {
         Some(OutputFormat::Html) => {
-            let html = mcat_file.to_html(&config.theme, config.inline_images_in_md)?;
+            let result = mcat_file.to_html(&config.theme, config.inline_images_in_md);
+            let Some(html) = or_report(config, mcat_file, result) else {
+                return Ok(true);
+            };
             out.write_all(html.as_bytes())?
         }
         Some(OutputFormat::Md) => {
-            let md = mcat_file
-                .to_markdown_input(config.inline_images_in_md)?
-                .convert()?;
+            let result = mcat_file
+                .to_markdown_input(config.inline_images_in_md)
+                .and_then(|input| Ok(input.convert()?));
+            let Some(md) = or_report(config, mcat_file, result) else {
+                return Ok(true);
+            };
             out.write_all(md.as_bytes())?
         }
         Some(OutputFormat::Image) => {
-            let img = mcat_file.to_image(config, false, false)?;
+            let result = mcat_file.to_image(config, false, false);
+            let Some(img) = or_report(config, mcat_file, result) else {
+                return Ok(true);
+            };
             let mut buf = Vec::new();
             img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)?;
             out.write_all(&buf)?;
@@ -119,7 +148,10 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
                 .map(|v| v == RasterEncoder::Ascii)
                 .unwrap_or(false);
             if mcat_file.is_animated() {
-                let (mut frames, mut width, _) = mcat_file.to_frames(encoder)?;
+                let result = mcat_file.to_frames(encoder);
+                let Some((mut frames, mut width, _)) = or_report(config, mcat_file, result) else {
+                    return Ok(true);
+                };
                 // frames don't give width according to the encoder
                 if is_ascii {
                     width = wininfo
@@ -129,7 +161,10 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
                 let offset = if config.no_center { None } else { Some(offset) };
                 encoder.encode_frames(&mut frames, out, wininfo, offset, None)?;
             } else {
-                let img = mcat_file.to_image(config, false, true)?;
+                let result = mcat_file.to_image(config, false, true);
+                let Some(img) = or_report(config, mcat_file, result) else {
+                    return Ok(true);
+                };
                 let offset = wininfo.center_offset(img.width() as u16, is_ascii);
                 let offset = if config.no_center { None } else { Some(offset) };
                 encoder.encode_image(&img, out, wininfo, offset, None)?;
@@ -137,9 +172,12 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         }
         Some(OutputFormat::Interactive) => unreachable!(),
         None => {
-            let md = mcat_file
-                .to_markdown_input(config.inline_images_in_md)?
-                .convert()?;
+            let result = mcat_file
+                .to_markdown_input(config.inline_images_in_md)
+                .and_then(|input| Ok(input.convert()?));
+            let Some(md) = or_report(config, mcat_file, result) else {
+                return Ok(true);
+            };
 
             let use_color = match config.color {
                 ColorMode::Never => false,
@@ -178,7 +216,26 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         }
     }
 
-    Ok(())
+    Ok(failed)
+}
+
+/// reports the inputs that failed, and returns the rest along with whether any was skipped
+fn skip_failed<T>(config: &McatConfig, results: Vec<(String, Result<T>)>) -> (Vec<T>, bool) {
+    let total = results.len();
+    let kept: Vec<T> = results
+        .into_iter()
+        .filter_map(|(name, result)| result.map_err(|e| report_failure(config, name, e)).ok())
+        .collect();
+    let skipped = kept.len() < total;
+
+    (kept, skipped)
+}
+
+/// reports the error if the file couldn't be converted
+fn or_report<T>(config: &McatConfig, file: &McatFile, result: Result<T>) -> Option<T> {
+    result
+        .map_err(|e| report_failure(config, file.name(), e))
+        .ok()
 }
 
 fn interact_with_image(
