@@ -1,3 +1,8 @@
+## Src
+
+- fix(markdown_viewer): draw separators between table rows
+- fix(core): change the default pager to `less -r -+F`
+
 ## V0.7.0
 
 - chore!: removed `--style-html` / `MCAT_STYLE_HTML`, html output is now always styled
