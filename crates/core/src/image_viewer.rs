@@ -1,3 +1,4 @@
+use crate::grid::{self, GridAction, GridLayout};
 use crossterm::{
     cursor::MoveTo,
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -19,8 +20,8 @@ pub fn show_status_bar(
     term_width: u16,
     term_height: u16,
     name: &str,
-    current_image: u8,
-    max_images: u8,
+    current_image: usize,
+    max_images: usize,
     zoom: Option<String>,
 ) -> io::Result<()> {
     let width = term_width as usize;
@@ -68,26 +69,42 @@ pub fn show_status_bar(
     Ok(())
 }
 
+pub const IMAGE_KEYS: &[(&str, &str)] = &[
+    ("hjkl / arrows", "move"),
+    ("ctrl u / d", "move faster"),
+    ("g / G", "top / bottom"),
+    ("n / p", "next / previous"),
+    ("+ / -", "zoom"),
+    ("0", "reset"),
+    ("o", "grid"),
+    ("q / esc", "quit"),
+];
+
+pub const GRID_KEYS: &[(&str, &str)] = &[
+    ("hjkl / arrows", "select"),
+    ("ctrl u / d", "page up / down"),
+    ("g / G", "first / last"),
+    ("enter", "open"),
+    ("o / esc", "back"),
+    ("q", "quit"),
+];
+
 /// a box in the middle of the screen, listing the keys
-pub fn show_help_popup(out: &mut impl Write, term_width: u16, term_height: u16) -> io::Result<()> {
-    const KEYS: &[(&str, &str)] = &[
-        ("hjkl / arrows", "move"),
-        ("ctrl u / d", "move faster"),
-        ("g / G", "top / bottom"),
-        ("n / p", "next / previous"),
-        ("+ / -", "zoom"),
-        ("0", "reset"),
-        ("q / esc", "quit"),
-    ];
+pub fn show_help_popup(
+    out: &mut impl Write,
+    term_width: u16,
+    term_height: u16,
+    keys: &[(&str, &str)],
+) -> io::Result<()> {
     const INNER: usize = 36;
 
     let (highlight, reset) = ("\x1b[36m", "\x1b[0m");
     let x = term_width.saturating_sub(INNER as u16 + 2) / 2;
-    let mut y = term_height.saturating_sub(KEYS.len() as u16 + 2) / 2;
+    let mut y = term_height.saturating_sub(keys.len() as u16 + 2) / 2;
 
     let title = format!("╭─ keys {}╮", "─".repeat(INNER - 7));
     queue!(out, MoveTo(x, y), Print(title))?;
-    for (key, action) in KEYS {
+    for (key, action) in keys {
         y += 1;
         queue!(
             out,
@@ -145,13 +162,24 @@ pub fn clear_screen(
     Ok(())
 }
 
+/// what the screen should show
+#[derive(Clone, Copy)]
+pub struct ViewerState {
+    pub current_image: usize,
+    pub scale: f32,
+    pub help_open: bool,
+    /// the highlighted item while in the grid, None when viewing a single image
+    pub grid_cursor: Option<usize>,
+}
+
 pub fn run_interactive_viewer(
     container_width: u32,
     container_height: u32,
     image_width: u32,
     image_height: u32,
-    max_images: u8,
-    mut callback: impl FnMut(&mut ZoomPanViewport, u8, f32, bool) -> Option<()>,
+    max_images: usize,
+    grid: GridLayout,
+    mut callback: impl FnMut(&mut ZoomPanViewport, ViewerState) -> Option<()>,
 ) -> std::io::Result<()> {
     enable_raw_mode()?;
 
@@ -164,9 +192,18 @@ pub fn run_interactive_viewer(
     const SCALE_STEP: f32 = 0.1;
     let mut scale: f32 = 1.0;
     let mut help_open = false;
+    let mut grid_cursor: Option<usize> = None;
 
     // Initial callback
-    let mut should_quit = callback(&mut viewport, current_image, scale, help_open);
+    let mut should_quit = callback(
+        &mut viewport,
+        ViewerState {
+            current_image,
+            scale,
+            help_open,
+            grid_cursor,
+        },
+    );
     let mut last_callback_time = std::time::Instant::now();
     let callback_throttle = std::time::Duration::from_millis(16);
     let mut needs_redraw = false;
@@ -181,6 +218,21 @@ pub fn run_interactive_viewer(
                 // any key closes the help, and does nothing else
                 if help_open {
                     help_open = false;
+                    needs_redraw = true;
+                    continue;
+                }
+                if let Some(index) = grid_cursor {
+                    match grid::handle_key(key, index, max_images, grid) {
+                        GridAction::Select(target) => grid_cursor = Some(target),
+                        GridAction::Open => {
+                            current_image = index;
+                            grid_cursor = None;
+                        }
+                        GridAction::Back => grid_cursor = None,
+                        GridAction::Help => help_open = true,
+                        GridAction::Quit => break 'outer,
+                        GridAction::Nothing => continue,
+                    }
                     needs_redraw = true;
                     continue;
                 }
@@ -357,6 +409,15 @@ pub fn run_interactive_viewer(
                     }
 
                     KeyEvent {
+                        code: KeyCode::Char('o'),
+                        modifiers: KeyModifiers::NONE,
+                        ..
+                    } => {
+                        clicked_correct_key = true;
+                        grid_cursor = Some(current_image);
+                    }
+
+                    KeyEvent {
                         code: KeyCode::Char('?'),
                         ..
                     } => {
@@ -377,7 +438,13 @@ pub fn run_interactive_viewer(
         if needs_redraw {
             let now = std::time::Instant::now();
             if now.duration_since(last_callback_time) >= callback_throttle {
-                should_quit = callback(&mut viewport, current_image, scale, help_open);
+                let state = ViewerState {
+                    current_image,
+                    scale,
+                    help_open,
+                    grid_cursor,
+                };
+                should_quit = callback(&mut viewport, state);
                 last_callback_time = now;
                 needs_redraw = false;
             }

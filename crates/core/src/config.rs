@@ -386,6 +386,18 @@ pub struct McatConfig {
     )]
     pub ls_items_per_row: usize,
 
+    // ## Interactive Viewer ##
+    /// Thumbnails per page in the viewer's grid, as columns x rows
+    #[arg(
+        long,
+        value_name = "COLSxROWS",
+        help_heading = "Interactive Viewer",
+        env = "MCAT_GRID",
+        default_value = "5x4",
+        value_parser = parse_grid
+    )]
+    pub grid: (u16, u16),
+
     // ## System Operations ##
     /// Generate shell completions
     #[arg(long, value_name = "shell", help_heading = "System Operations")]
@@ -631,6 +643,13 @@ impl std::fmt::Display for SortMode {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         self.to_possible_value().unwrap().get_name().fmt(f)
     }
+}
+
+fn parse_grid(s: &str) -> Result<(u16, u16), String> {
+    s.split_once('x')
+        .and_then(|(cols, rows)| Some((cols.parse().ok()?, rows.parse().ok()?)))
+        .filter(|&(cols, rows)| cols > 0 && rows > 0)
+        .ok_or_else(|| format!("expected COLSxROWS like 5x4, got {s:?}"))
 }
 
 fn parse_syntax_map(s: &str) -> Result<(String, String), String> {

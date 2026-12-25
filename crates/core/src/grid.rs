@@ -1,0 +1,264 @@
+use std::io::Write;
+
+use anyhow::Result;
+use crossterm::{
+    cursor::MoveTo,
+    event::{KeyCode, KeyEvent, KeyModifiers},
+    queue,
+    style::Print,
+};
+use image::DynamicImage;
+use rasteroid::{Encoder, RasterEncoder, image_extended::InlineImage, term_misc::Wininfo};
+use rayon::prelude::*;
+
+use crate::image_viewer::{draw_frame, show_status_bar};
+
+#[derive(Clone, Copy)]
+pub struct GridLayout {
+    pub cols: usize,
+    pub rows: usize,
+    width: u16,
+    height: u16,
+    x_padding: u16,
+    y_gap: u16,
+    left: u16,
+    top: u16,
+}
+
+impl GridLayout {
+    pub fn new((cols, rows): (u16, u16), wininfo: &Wininfo) -> Self {
+        // 2 lines for the status bar, and 1 for the top border
+        let usable = wininfo.sc_height.saturating_sub(3);
+        // a slot needs room for at least the thumbnail and its border
+        let cols = cols.min(wininfo.sc_width / 3).max(1);
+        let rows = rows.min(usable / 2).max(1);
+
+        let x_padding = (wininfo.sc_width / cols / 10).max(1);
+        let width = (wininfo.sc_width.saturating_sub(x_padding) / cols)
+            .saturating_sub(x_padding)
+            .max(1);
+        let y_gap = (usable / rows / 10).max(1);
+        let height = (usable / rows).saturating_sub(y_gap).max(1);
+
+        // center whatever didn't divide evenly
+        let left = wininfo
+            .sc_width
+            .saturating_sub(x_padding + cols * (width + x_padding))
+            / 2;
+        let top = usable.saturating_sub(rows * (height + y_gap)) / 2;
+
+        Self {
+            cols: cols as usize,
+            rows: rows as usize,
+            width,
+            height,
+            x_padding,
+            y_gap,
+            left,
+            top,
+        }
+    }
+
+    pub fn per_page(&self) -> usize {
+        self.cols * self.rows
+    }
+
+    /// the top left cell of the thumbnail at this spot of the page
+    fn position(&self, spot: usize) -> (u16, u16) {
+        let col = (spot % self.cols) as u16;
+        let row = (spot / self.cols) as u16;
+
+        (
+            self.left + self.x_padding + col * (self.width + self.x_padding),
+            self.top + 1 + row * (self.height + self.y_gap),
+        )
+    }
+}
+
+pub enum GridAction {
+    Select(usize),
+    Open,
+    Back,
+    Quit,
+    Help,
+    Nothing,
+}
+
+pub fn handle_key(key: KeyEvent, selected: usize, total: usize, layout: GridLayout) -> GridAction {
+    let last = total.saturating_sub(1);
+    let cols = layout.cols;
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+    let target = match key.code {
+        KeyCode::Char('u') if ctrl => selected.saturating_sub(layout.per_page()),
+        KeyCode::Char('d') if ctrl => (selected + layout.per_page()).min(last),
+        KeyCode::Char('h') | KeyCode::Left | KeyCode::Char('p') => selected.saturating_sub(1),
+        KeyCode::Char('l') | KeyCode::Right | KeyCode::Char('n') => (selected + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up if selected >= cols => selected - cols,
+        // the last row can be shorter than the rest
+        KeyCode::Char('j') | KeyCode::Down if selected / cols < last / cols => {
+            (selected + cols).min(last)
+        }
+        KeyCode::Char('g') => 0,
+        KeyCode::Char('G') => last,
+        KeyCode::Enter => return GridAction::Open,
+        KeyCode::Char('o') | KeyCode::Esc => return GridAction::Back,
+        KeyCode::Char('q') => return GridAction::Quit,
+        KeyCode::Char('?') => return GridAction::Help,
+        _ => selected,
+    };
+
+    if target == selected {
+        GridAction::Nothing
+    } else {
+        GridAction::Select(target)
+    }
+}
+
+pub struct Grid {
+    pub layout: GridLayout,
+    thumbnails: Vec<Option<DynamicImage>>,
+    /// (page, selected) currently on screen, None if the screen needs a full redraw
+    drawn: Option<(usize, usize)>,
+}
+
+impl Grid {
+    pub fn new(layout: GridLayout, total: usize) -> Self {
+        Self {
+            layout,
+            thumbnails: vec![None; total],
+            drawn: None,
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.drawn = None;
+    }
+
+    /// redraws the whole page only when it changes, moving inside one only moves the border
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        out: &mut impl Write,
+        images: &[DynamicImage],
+        names: &[String],
+        selected: usize,
+        encoder: &RasterEncoder,
+        wininfo: &Wininfo,
+    ) -> Result<()> {
+        let layout = self.layout;
+        let page = selected / layout.per_page();
+        let first = page * layout.per_page();
+        let mut buf = Vec::new();
+
+        let full = match self.drawn {
+            Some((drawn_page, previous)) if drawn_page == page => {
+                self.draw_border(&mut buf, previous - first, false)?;
+                false
+            }
+            _ => {
+                self.draw_page(&mut buf, images, first, encoder, wininfo)?;
+                true
+            }
+        };
+        self.draw_border(&mut buf, selected - first, true)?;
+        show_status_bar(
+            &mut buf,
+            wininfo.sc_width,
+            wininfo.sc_height,
+            &names[selected],
+            selected,
+            images.len(),
+            None,
+        )?;
+
+        if full {
+            draw_frame(out, buf)?;
+        } else {
+            out.write_all(&buf)?;
+            out.flush()?;
+        }
+        self.drawn = Some((page, selected));
+
+        Ok(())
+    }
+
+    fn draw_page(
+        &mut self,
+        buf: &mut Vec<u8>,
+        images: &[DynamicImage],
+        first: usize,
+        encoder: &RasterEncoder,
+        wininfo: &Wininfo,
+    ) -> Result<()> {
+        let layout = self.layout;
+        let is_ascii = encoder == &RasterEncoder::Ascii;
+        let end = (first + layout.per_page()).min(images.len());
+
+        // rounded down, so a thumbnail never spills into its border
+        let (width, height) = if is_ascii {
+            (format!("{}c", layout.width), format!("{}c", layout.height))
+        } else {
+            let cell_width = wininfo.spx_width as f32 / wininfo.sc_width as f32;
+            let cell_height = wininfo.spx_height as f32 / wininfo.sc_height as f32;
+            (
+                format!("{}px", (cell_width * layout.width as f32) as u32),
+                format!("{}px", (cell_height * layout.height as f32) as u32),
+            )
+        };
+
+        self.thumbnails[first..end]
+            .par_iter_mut()
+            .zip(&images[first..end])
+            .filter(|(thumbnail, _)| thumbnail.is_none())
+            .try_for_each(|(thumbnail, image)| -> Result<()> {
+                *thumbnail = Some(image.resize_plus(
+                    wininfo,
+                    Some(&width),
+                    Some(&height),
+                    is_ascii,
+                    true,
+                )?);
+                Ok(())
+            })?;
+
+        for (spot, thumbnail) in self.thumbnails[first..end].iter().flatten().enumerate() {
+            let (x, y) = layout.position(spot);
+            // encoders may scroll to make room, which is harmless from the top
+            queue!(buf, MoveTo(0, 0))?;
+            encoder.encode_image(thumbnail, buf, wininfo, None, Some((x + 1, y + 1)))?;
+        }
+
+        Ok(())
+    }
+
+    /// draws the border around an item as text, or erases it
+    fn draw_border(&self, buf: &mut Vec<u8>, spot: usize, visible: bool) -> Result<()> {
+        let layout = self.layout;
+        let (x, y) = layout.position(spot);
+        let (left, right) = (x - 1, x + layout.width);
+        let width = layout.width as usize;
+
+        let (top, side, bottom) = if visible {
+            let line = "─".repeat(width);
+            (format!("╭{line}╮"), "│", format!("╰{line}╯"))
+        } else {
+            let blank = " ".repeat(width + 2);
+            (blank.clone(), " ", blank)
+        };
+
+        queue!(buf, Print("\x1b[1;36m"), MoveTo(left, y - 1), Print(top))?;
+        for row in y..y + layout.height {
+            queue!(buf, MoveTo(left, row), Print(side))?;
+            queue!(buf, MoveTo(right, row), Print(side))?;
+        }
+        queue!(
+            buf,
+            MoveTo(left, y + layout.height),
+            Print(bottom),
+            Print("\x1b[0m")
+        )?;
+
+        Ok(())
+    }
+}

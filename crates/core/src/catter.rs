@@ -15,8 +15,10 @@ use tracing::{info, warn};
 
 use crate::{
     config::{ColorMode, McatConfig, OutputFormat},
+    grid::{Grid, GridLayout},
     image_viewer::{
-        clear_screen, draw_frame, run_interactive_viewer, show_help_popup, show_status_bar,
+        GRID_KEYS, IMAGE_KEYS, ViewerState, clear_screen, draw_frame, run_interactive_viewer,
+        show_help_popup, show_status_bar,
     },
     markdown_viewer,
     mcat_file::{McatFile, McatKind},
@@ -283,23 +285,44 @@ fn interact_with_image(
 
     let mut current_index = 0;
     let max_images = images.len();
+    let layout = GridLayout::new(opts.grid, wininfo);
+    let mut grid = Grid::new(layout, max_images);
 
     run_interactive_viewer(
         container_width,
         container_height,
         image_width,
         image_height,
-        images.len() as u8,
-        |vp, current_image, scale, help_open| {
+        max_images,
+        layout,
+        |vp, state| {
+            let ViewerState {
+                current_image,
+                scale,
+                help_open,
+                grid_cursor,
+            } = state;
             if help_open {
+                grid.invalidate();
+                let keys = if grid_cursor.is_some() {
+                    GRID_KEYS
+                } else {
+                    IMAGE_KEYS
+                };
                 let mut buf = Vec::new();
-                show_help_popup(&mut buf, wininfo.sc_width, wininfo.sc_height).ok()?;
+                show_help_popup(&mut buf, wininfo.sc_width, wininfo.sc_height, keys).ok()?;
                 draw_frame(out, buf).ok()?;
                 return Some(());
             }
+            if let Some(selected) = grid_cursor {
+                grid.draw(out, &images, &names, selected, encoder, wininfo)
+                    .ok()?;
+                return Some(());
+            }
+            grid.invalidate();
             if current_image != current_index {
                 current_index = current_image;
-                img = &images[current_image as usize];
+                img = &images[current_image];
                 let width = img.width();
                 let height = img.height();
                 vp.update_image_size(width, height);
@@ -355,9 +378,9 @@ fn interact_with_image(
                 &mut buf,
                 wininfo.sc_width,
                 wininfo.sc_height,
-                &names[current_image as usize],
+                &names[current_image],
                 current_image,
-                max_images as u8,
+                max_images,
                 zoom,
             )
             .ok()?;

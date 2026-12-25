@@ -1,5 +1,6 @@
 ## Src
 
+- feat(interactive_viewer): added a new `o` keymap, giving an lsix like viewer
 - feat(interactive_viewer): make the prompt cleaner, showing the file name and having help as a popup
 - fix(markdownify): keep the paragraphs of a table cell apart (#133, @Claniel)
 - feat(mcat): handle errors like bat/cat, printing them and continuing the rest of the files
