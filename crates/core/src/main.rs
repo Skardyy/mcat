@@ -133,16 +133,10 @@ fn main() -> Result<()> {
             }
 
             if path.is_dir() {
-                let mut selected_files = prompter::prompt_for_files(path, config.hidden)?;
-                selected_files.sort();
-                let new_files = selected_files
-                    .iter()
-                    .map(|v| McatFile::from_path(v, true))
-                    .collect::<Result<Vec<_>, _>>()?;
-                files.extend(new_files);
-            } else {
-                files.push(McatFile::from_path(path, true)?);
+                eprintln!("mcat: {}: Is a directory", path.display());
+                std::process::exit(1);
             }
+            files.push(McatFile::from_path(path, true)?);
         }
     }
 

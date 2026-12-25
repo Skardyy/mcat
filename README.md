@@ -158,7 +158,6 @@ mcat resume.typst
 mcat project.docx -t monokai           # With a different theme
 mcat "https://realmdfm.com/file.md"    # From a url
 cat file.pptx | mcat                   # From stdin
-mcat .                                 # Select files interactively
 
 #-----------------#
 #  Convert files  #
@@ -188,7 +187,6 @@ mcat img.png README.md -I              # view multiple files as images interacti
 #--------------------------#
 
 mcat ls                                # To find the image i was looking for
-mcat . | pbcopy                        # Selects files, concat them, and copy to clipboard
 mcat index.html -o image > save.png    # Render HTML into images
 mcat archive.zip                       # View the content of a zip file.
 ```

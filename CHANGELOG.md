@@ -1,5 +1,6 @@
 ## Src
 
+- chore(mcat)!: removing the interactive picker
 - fix(markdownify): read bold, italic, strike and underline of docx runs correctly (#132, @imeerkhurram)
 - fix(markdown_viewer): draw separators between table rows (#130, @mhduiy)
 - fix(core): change the default pager to `less -r -+F` (#131)
