@@ -15,7 +15,9 @@ use tracing::{info, warn};
 
 use crate::{
     config::{ColorMode, McatConfig, OutputFormat},
-    image_viewer::{clear_screen, draw_frame, run_interactive_viewer, show_help_prompt},
+    image_viewer::{
+        clear_screen, draw_frame, run_interactive_viewer, show_help_popup, show_status_bar,
+    },
     markdown_viewer,
     mcat_file::{McatFile, McatKind},
     report_failure,
@@ -55,7 +57,10 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         if files.len() > 1 {
             let results: Vec<_> = files
                 .par_iter()
-                .map(|v| (v.name(), v.to_image(config, false, false)))
+                .map(|v| {
+                    let image = v.to_image(config, false, false);
+                    (v.name(), image.map(|image| (v.name(), image)))
+                })
                 .collect();
             let (images, skipped) = skip_failed(config, results);
             failed |= skipped;
@@ -69,6 +74,8 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         let Some(images) = or_report(config, mf, result) else {
             return Ok(true);
         };
+        // every page of a single file goes by its name
+        let images = images.into_iter().map(|image| (mf.name(), image)).collect();
         interact_with_image(images, config, out)?;
         return Ok(failed);
     }
@@ -239,7 +246,7 @@ fn or_report<T>(config: &McatConfig, file: &McatFile, result: Result<T>) -> Opti
 }
 
 fn interact_with_image(
-    images: Vec<DynamicImage>,
+    images: Vec<(String, DynamicImage)>,
     opts: &McatConfig,
     out: &mut impl Write,
 ) -> Result<()> {
@@ -255,6 +262,7 @@ fn interact_with_image(
         .as_ref()
         .context("this is likely a bug encoder wasn't set at interact_with_image")?;
 
+    let (names, images): (Vec<String>, Vec<DynamicImage>) = images.into_iter().unzip();
     let mut img = &images[0];
     let container_width = wininfo.spx_width as u32;
     let container_height = wininfo.spx_height as u32;
@@ -263,7 +271,7 @@ fn interact_with_image(
 
     let resize_for_ascii = encoder == &RasterEncoder::Ascii;
 
-    let height = wininfo.sc_height - 4;
+    let height = wininfo.sc_height - 3;
     let should_disable_raw_mode = match encoder {
         RasterEncoder::Kitty {
             unicode_placeholder_ext,
@@ -282,7 +290,13 @@ fn interact_with_image(
         image_width,
         image_height,
         images.len() as u8,
-        |vp, current_image, scale| {
+        |vp, current_image, scale, help_open| {
+            if help_open {
+                let mut buf = Vec::new();
+                show_help_popup(&mut buf, wininfo.sc_width, wininfo.sc_height).ok()?;
+                draw_frame(out, buf).ok()?;
+                return Some(());
+            }
             if current_image != current_index {
                 current_index = current_image;
                 img = &images[current_image as usize];
@@ -331,14 +345,20 @@ fn interact_with_image(
                 )
                 .ok()?;
 
-            show_help_prompt(
+            // the zoom only shows once it was changed
+            let zoom = if scale < 1.0 {
+                Some(format!("{scale:.1}"))
+            } else {
+                (vp.zoom() > 1).then(|| vp.zoom().to_string())
+            };
+            show_status_bar(
                 &mut buf,
                 wininfo.sc_width,
                 wininfo.sc_height,
-                vp,
+                &names[current_image as usize],
                 current_image,
                 max_images as u8,
-                scale,
+                zoom,
             )
             .ok()?;
             draw_frame(out, buf).ok()?;

@@ -1,64 +1,119 @@
 use crossterm::{
     cursor::MoveTo,
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-    execute, queue,
+    queue,
     style::Print,
     terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode},
 };
 use rasteroid::image_extended::ZoomPanViewport;
 use std::{
     io::{self, Write},
+    path::Path,
     time::Duration,
 };
+use unicode_width::UnicodeWidthStr;
 
-pub fn show_help_prompt(
+/// the name in the divider, with the counter and the help hint under it
+pub fn show_status_bar(
     out: &mut impl Write,
     term_width: u16,
     term_height: u16,
-    state: &ZoomPanViewport,
+    name: &str,
     current_image: u8,
     max_images: u8,
-    scale: f32,
+    zoom: Option<String>,
 ) -> io::Result<()> {
-    let current_image = current_image + 1; // 0 based inex to 1
-    let help_text =
-        "[Arrow/hjkl] Move [n/p] Next/Pre [g/G] Start/End  [+/-] Zoom  [0] Reset  [q/ESC] Quit";
+    let width = term_width as usize;
+    let name_line = term_height.saturating_sub(2);
+    let info_line = term_height.saturating_sub(1);
 
-    let zoom_text = if scale < 1.0 {
-        format!("{scale:.1}")
-    } else {
-        state.zoom().to_string()
-    };
+    let file_name = Path::new(name)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_owned());
+    let file_name = keep_end(&file_name, width.saturating_sub(4));
+    let line = width.saturating_sub(file_name.width() + 2);
+    let left = "─".repeat(line / 2);
+    let right = "─".repeat(line - line / 2);
 
-    let status_text = format!(
-        "Position: ({}, {}) | Zoom: {zoom_text}x | image: {current_image}/{max_images}",
-        state.pan_x(),
-        state.pan_y(),
-    );
+    let mut counter = format!("‹ {}/{max_images} ›", current_image + 1);
+    if let Some(zoom) = zoom {
+        counter.push_str(&format!(" · {zoom}x"));
+    }
+    let hint = "? help";
+    let counter_pos = width.saturating_sub(counter.width()) / 2;
+    let hint_pos = width.saturating_sub(hint.width() + 1);
 
-    // Calculate positions (bottom of screen)
-    let separator_line = 2; // Lines reserved for status/help
-    let status_line = term_height.saturating_sub(separator_line);
-    let help_line = term_height.saturating_sub(1);
+    let (dim, highlight, reset) = ("\x1b[90m", "\x1b[1;36m", "\x1b[0m");
 
-    // Center the text horizontally
-    let help_pos = term_width.saturating_sub(help_text.len() as u16) / 2;
-    let status_pos = term_width.saturating_sub(status_text.len() as u16) / 2;
-
-    // Add separator line
-    execute!(
+    queue!(
         out,
-        MoveTo(0, status_line.saturating_sub(1)),
-        Print(format!("{:━^width$}", "", width = term_width as usize)),
+        MoveTo(0, name_line),
+        Print(format!(
+            "{dim}{left}{reset} {highlight}{file_name}{reset} {dim}{right}{reset}"
+        )),
+        MoveTo(counter_pos as u16, info_line),
+        Print(format!("{dim}{counter}{reset}")),
     )?;
 
-    // Write status text
-    execute!(out, MoveTo(status_pos, status_line), Print(&status_text),)?;
-
-    // Write help text
-    execute!(out, MoveTo(help_pos, help_line), Print(&help_text),)?;
+    // the hint gives way to the counter on a narrow terminal
+    if hint_pos > counter_pos + counter.width() {
+        queue!(
+            out,
+            MoveTo(hint_pos as u16, info_line),
+            Print(format!("{dim}{hint}{reset}")),
+        )?;
+    }
 
     Ok(())
+}
+
+/// a box in the middle of the screen, listing the keys
+pub fn show_help_popup(out: &mut impl Write, term_width: u16, term_height: u16) -> io::Result<()> {
+    const KEYS: &[(&str, &str)] = &[
+        ("hjkl / arrows", "move"),
+        ("ctrl u / d", "move faster"),
+        ("g / G", "top / bottom"),
+        ("n / p", "next / previous"),
+        ("+ / -", "zoom"),
+        ("0", "reset"),
+        ("q / esc", "quit"),
+    ];
+    const INNER: usize = 36;
+
+    let (highlight, reset) = ("\x1b[36m", "\x1b[0m");
+    let x = term_width.saturating_sub(INNER as u16 + 2) / 2;
+    let mut y = term_height.saturating_sub(KEYS.len() as u16 + 2) / 2;
+
+    let title = format!("╭─ keys {}╮", "─".repeat(INNER - 7));
+    queue!(out, MoveTo(x, y), Print(title))?;
+    for (key, action) in KEYS {
+        y += 1;
+        queue!(
+            out,
+            MoveTo(x, y),
+            Print(format!("│  {highlight}{key:<15}{reset}{action:<19}│"))
+        )?;
+    }
+    y += 1;
+    queue!(out, MoveTo(x, y), Print(format!("╰{}╯", "─".repeat(INNER))))?;
+
+    Ok(())
+}
+
+/// cuts the start of a long name, so the number and extension stay readable
+fn keep_end(name: &str, room: usize) -> String {
+    if name.width() <= room {
+        return name.to_owned();
+    }
+    let mut end = name;
+    while !end.is_empty() && end.width() >= room {
+        let mut chars = end.chars();
+        chars.next();
+        end = chars.as_str();
+    }
+
+    format!("…{end}")
 }
 
 const SYNC_START: &[u8] = b"\x1b[?2026h";
@@ -96,7 +151,7 @@ pub fn run_interactive_viewer(
     image_width: u32,
     image_height: u32,
     max_images: u8,
-    mut callback: impl FnMut(&mut ZoomPanViewport, u8, f32) -> Option<()>,
+    mut callback: impl FnMut(&mut ZoomPanViewport, u8, f32, bool) -> Option<()>,
 ) -> std::io::Result<()> {
     enable_raw_mode()?;
 
@@ -108,9 +163,10 @@ pub fn run_interactive_viewer(
     const MIN_SCALE: f32 = 0.2;
     const SCALE_STEP: f32 = 0.1;
     let mut scale: f32 = 1.0;
+    let mut help_open = false;
 
     // Initial callback
-    let mut should_quit = callback(&mut viewport, current_image, scale);
+    let mut should_quit = callback(&mut viewport, current_image, scale, help_open);
     let mut last_callback_time = std::time::Instant::now();
     let callback_throttle = std::time::Duration::from_millis(16);
     let mut needs_redraw = false;
@@ -120,6 +176,12 @@ pub fn run_interactive_viewer(
             // ~60fps
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+                // any key closes the help, and does nothing else
+                if help_open {
+                    help_open = false;
+                    needs_redraw = true;
                     continue;
                 }
                 let mut clicked_correct_key = false;
@@ -294,6 +356,14 @@ pub fn run_interactive_viewer(
                         scale = 1.0;
                     }
 
+                    KeyEvent {
+                        code: KeyCode::Char('?'),
+                        ..
+                    } => {
+                        clicked_correct_key = true;
+                        help_open = true;
+                    }
+
                     _ => {}
                 }
 
@@ -307,7 +377,7 @@ pub fn run_interactive_viewer(
         if needs_redraw {
             let now = std::time::Instant::now();
             if now.duration_since(last_callback_time) >= callback_throttle {
-                should_quit = callback(&mut viewport, current_image, scale);
+                should_quit = callback(&mut viewport, current_image, scale, help_open);
                 last_callback_time = now;
                 needs_redraw = false;
             }
