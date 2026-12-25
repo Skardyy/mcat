@@ -226,7 +226,7 @@ pub struct McatConfig {
         value_name = "command",
         help_heading = "Markdown Viewing",
         env = "MCAT_PAGER",
-        default_value = "less -r"
+        default_value = "less -r -+F"
     )]
     pub pager: String,
 
