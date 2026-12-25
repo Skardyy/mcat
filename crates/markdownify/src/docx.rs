@@ -42,6 +42,7 @@ struct DocxContext {
     relationships: HashMap<String, String>,
     images: HashMap<String, (String, String)>,
     numbering: HashMap<(String, String), bool>,
+    style_names: HashMap<String, String>,
     inline: bool,
     in_drawing: bool,
     /// Inside `<w:t>`: the only element whose text is document text (not
@@ -55,6 +56,7 @@ impl DocxContext {
         relationships: HashMap<String, String>,
         images: HashMap<String, (String, String)>,
         numbering: HashMap<(String, String), bool>,
+        style_names: HashMap<String, String>,
         inline: bool,
     ) -> Self {
         Self {
@@ -73,6 +75,7 @@ impl DocxContext {
             relationships,
             images,
             numbering,
+            style_names,
             inline,
             in_drawing: false,
             in_t: false,
@@ -282,6 +285,39 @@ fn load_numbering(archive: &mut ZipArchive<Cursor<&[u8]>>) -> HashMap<(String, S
     result
 }
 
+/// Style names by style id. The id depends on the language of Word (`berschrift1`,
+/// `Titre1`, `1`), the name of a built-in style is `heading 1` in all of them.
+fn load_style_names(archive: &mut ZipArchive<Cursor<&[u8]>>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut xml = String::new();
+    if let Ok(mut f) = archive.by_name("word/styles.xml") {
+        let _ = f.read_to_string(&mut xml);
+    }
+    if xml.is_empty() {
+        return map;
+    }
+    let mut reader = Reader::from_str(&xml);
+    let mut buf = Vec::new();
+    let mut current_id: Option<String> = None;
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) if e.name().as_ref() == b"w:style" => {
+                current_id = get_attr(&e, b"w:styleId", &reader);
+            }
+            Ok(Event::Empty(e)) if e.name().as_ref() == b"w:name" => {
+                if let (Some(id), Some(name)) = (current_id.take(), get_attr(&e, b"w:val", &reader))
+                {
+                    map.insert(id, name);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    map
+}
+
 fn load_images(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     rels: &HashMap<String, String>,
@@ -326,6 +362,7 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
     let rels = load_relationships(&mut archive);
     let images = load_images(&mut archive, &rels);
     let numbering = load_numbering(&mut archive);
+    let style_names = load_style_names(&mut archive);
 
     let mut xml_content = String::new();
     for i in 0..archive.len() {
@@ -338,7 +375,7 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
         }
     }
 
-    let mut ctx = DocxContext::new(rels, images, numbering, inline);
+    let mut ctx = DocxContext::new(rels, images, numbering, style_names, inline);
     let mut reader = Reader::from_str(&xml_content);
     let mut buf = Vec::new();
 
@@ -391,7 +428,13 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                 }
                 b"w:pStyle" => {
                     if let Some(val) = get_attr(&e, b"w:val", &reader) {
-                        let lower = val.to_lowercase();
+                        let mut lower = val.to_lowercase();
+                        if !lower.contains("title")
+                            && !lower.contains("heading")
+                            && let Some(name) = ctx.style_names.get(&val)
+                        {
+                            lower = name.to_lowercase();
+                        }
                         if lower.contains("title") {
                             ctx.para.title = true;
                             ctx.para.heading_level = 0;
@@ -403,7 +446,8 @@ pub fn parse_docx(content: impl AsRef<[u8]>, inline: bool) -> Result<String, Par
                                 .find(|c| c.is_ascii_digit())
                                 .and_then(|c| c.to_digit(10))
                                 .unwrap_or(1) as u8;
-                            ctx.para.heading_level = level;
+                            // markdown has six levels, Word has nine
+                            ctx.para.heading_level = level.min(6);
                             ctx.para.indent = 0;
                         }
                     }
@@ -589,6 +633,10 @@ mod tests {
     }
 
     fn docx_with_body(body: &str) -> Vec<u8> {
+        docx_with_styles("", body)
+    }
+
+    fn docx_with_styles(styles: &str, body: &str) -> Vec<u8> {
         use std::io::Write;
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         zip.start_file(
@@ -601,6 +649,15 @@ mod tests {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n\
              <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
              <w:body>{body}</w:body></w:document>"
+        )
+        .unwrap();
+        zip.start_file("word/styles.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n\
+             <w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             {styles}</w:styles>"
         )
         .unwrap();
         zip.finish().unwrap().into_inner()
@@ -750,6 +807,46 @@ mod tests {
         assert!(md.contains("# Heading 1"), "H1 missing");
         assert!(md.contains("## Heading 2"), "H2 missing");
         assert!(md.contains("### Heading 3"), "H3 missing");
+    }
+
+    #[test]
+    fn headings_of_a_localized_word() {
+        let style = |id: &str, name: &str| {
+            format!(
+                "<w:style w:type=\"paragraph\" w:styleId=\"{id}\"><w:name w:val=\"{name}\"/></w:style>"
+            )
+        };
+        let para = |id: &str, text: &str| {
+            format!(
+                "<w:p><w:pPr><w:pStyle w:val=\"{id}\"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+            )
+        };
+        // German, French and Chinese
+        for (title, h1, h2, h7) in [
+            ("Titel", "berschrift1", "berschrift2", "berschrift7"),
+            ("Titre", "Titre1", "Titre2", "Titre7"),
+            ("a3", "1", "2", "7"),
+        ] {
+            let styles = [
+                style(title, "Title"),
+                style(h1, "heading 1"),
+                style(h2, "heading 2"),
+                style(h7, "heading 7"),
+                style("Textkrper", "Body Text"),
+            ];
+            let body = [
+                para(title, "Report"),
+                para(h1, "Summary"),
+                para(h2, "Costs"),
+                para(h7, "Details"),
+                para("Textkrper", "Nothing changed."),
+            ];
+            let md = parse_docx(docx_with_styles(&styles.concat(), &body.concat()), true).unwrap();
+            assert_eq!(
+                md, "# Report\n\n# Summary\n\n## Costs\n\n###### Details\n\nNothing changed.\n\n",
+                "{h1}"
+            );
+        }
     }
 
     #[test]
