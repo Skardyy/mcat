@@ -314,8 +314,8 @@ fn interact_with_image(
                 draw_frame(out, buf).ok()?;
                 return Some(());
             }
-            if let Some(selected) = grid_cursor {
-                grid.draw(out, &images, &names, selected, encoder, wininfo)
+            if let Some(cursor) = grid_cursor {
+                grid.draw(out, &images, &names, cursor, encoder, wininfo)
                     .ok()?;
                 return Some(());
             }
