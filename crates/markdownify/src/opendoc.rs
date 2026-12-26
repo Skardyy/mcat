@@ -101,12 +101,12 @@ impl OpendocContext {
     }
 
     fn push_text(&mut self, text: &str) {
-        if self.in_cell {
+        if self.active_link_href.is_some() {
+            self.link_text.push_str(text);
+        } else if self.in_cell {
             if let Some(last) = self.current_row.last_mut() {
                 sheets::push_cell_text(last, &mut self.at_cell_para_start, text);
             }
-        } else if self.active_link_href.is_some() {
-            self.link_text.push_str(text);
         } else {
             self.para_buf.push_str(text);
         }
@@ -587,6 +587,20 @@ mod tests {
             md,
             "| Contact |\n|---|\n| Jane Doe<br>12 Main St |\n| Tea<br>Milk |\n\nAfter"
         );
+    }
+
+    #[test]
+    fn links_in_a_cell_keep_their_text() {
+        let md = parse_opendoc(
+            odt_with_body(
+                "<table:table><table:table-row><table:table-cell><text:p>See \
+                 <text:a xlink:href=\"https://example.com\">Example</text:a></text:p>\
+                 </table:table-cell></table:table-row></table:table>",
+            ),
+            true,
+        )
+        .unwrap();
+        assert_eq!(md, "| See [Example](https://example.com) |\n|---|");
     }
 
     #[test]
