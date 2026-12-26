@@ -72,6 +72,9 @@ pub fn parse_tar(
             .map_err(|e| ParsingError::ArchiveError(e.to_string()))?
             .to_string_lossy()
             .to_string();
+        if should_skip_file(&name) {
+            continue;
+        }
 
         let mut contents = Vec::new();
         entry
@@ -180,5 +183,28 @@ fn render_tree(nodes: &BTreeMap<String, Node>, output: &mut String, prefix: Stri
             let extension = if is_last { "    " } else { "│   " };
             render_tree(&node.children, output, format!("{}{}", prefix, extension));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tar;
+
+    #[test]
+    fn tar_skips_macos_metadata_files() {
+        let mut builder = tar::Builder::new(Vec::new());
+        for name in ["a.txt", "._a.txt", "docs/._b.txt"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(5);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, name, &b"hello"[..])
+                .unwrap();
+        }
+        let md = parse_tar(builder.into_inner().unwrap(), false).unwrap();
+        assert_eq!(
+            md,
+            "```file-tree\n└── a.txt\n```\n\n# File: a.txt\n\n```txt\nhello\n```\n\n"
+        );
     }
 }
