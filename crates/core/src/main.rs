@@ -3,6 +3,7 @@ mod cdp;
 mod config;
 mod fetch_manager;
 mod grid;
+mod image_store;
 mod image_viewer;
 mod lsix;
 mod markdown_viewer;

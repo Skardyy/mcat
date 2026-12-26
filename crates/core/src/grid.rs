@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::{io::Write, thread::Scope};
 
 use anyhow::Result;
 use crossterm::{
@@ -7,11 +7,13 @@ use crossterm::{
     queue,
     style::Print,
 };
-use image::DynamicImage;
-use rasteroid::{Encoder, RasterEncoder, image_extended::InlineImage, term_misc::Wininfo};
+use rasteroid::{Encoder, RasterEncoder, term_misc::Wininfo};
 use rayon::prelude::*;
 
-use crate::image_viewer::{draw_frame, show_status_bar};
+use crate::{
+    image_store::{ImageStore, ThumbnailSize},
+    image_viewer::{draw_frame, show_broken, show_status_bar},
+};
 
 #[derive(Clone, Copy)]
 pub struct GridLayout {
@@ -56,6 +58,25 @@ impl GridLayout {
             y_gap,
             left,
             top,
+        }
+    }
+
+    // rounded down, so a thumbnail never spills into its border
+    fn thumbnail_size(&self, encoder: &RasterEncoder, wininfo: &Wininfo) -> ThumbnailSize {
+        if encoder == &RasterEncoder::Ascii {
+            return ThumbnailSize {
+                width: format!("{}c", self.width),
+                height: format!("{}c", self.height),
+                is_ascii: true,
+            };
+        }
+        let cell_width = wininfo.spx_width as f32 / wininfo.sc_width as f32;
+        let cell_height = wininfo.spx_height as f32 / wininfo.sc_height as f32;
+
+        ThumbnailSize {
+            width: format!("{}px", (cell_width * self.width as f32) as u32),
+            height: format!("{}px", (cell_height * self.height as f32) as u32),
+            is_ascii: false,
         }
     }
 
@@ -117,16 +138,14 @@ pub fn handle_key(key: KeyEvent, selected: usize, total: usize, layout: GridLayo
 
 pub struct Grid {
     pub layout: GridLayout,
-    thumbnails: Vec<Option<DynamicImage>>,
     /// (page, selected) currently on screen, None if the screen needs a full redraw
     drawn: Option<(usize, usize)>,
 }
 
 impl Grid {
-    pub fn new(layout: GridLayout, total: usize) -> Self {
+    pub fn new(layout: GridLayout) -> Self {
         Self {
             layout,
-            thumbnails: vec![None; total],
             drawn: None,
         }
     }
@@ -140,8 +159,7 @@ impl Grid {
     pub fn draw(
         &mut self,
         out: &mut impl Write,
-        images: &[DynamicImage],
-        names: &[String],
+        images: &ImageStore,
         selected: usize,
         encoder: &RasterEncoder,
         wininfo: &Wininfo,
@@ -166,7 +184,8 @@ impl Grid {
             &mut buf,
             wininfo.sc_width,
             wininfo.sc_height,
-            &names[selected],
+            &images.name(selected),
+            images.error(selected).as_deref(),
             selected,
             images.len(),
             None,
@@ -183,47 +202,45 @@ impl Grid {
         Ok(())
     }
 
+    /// gets the next page ready ahead of time, for skimming through
+    pub fn prefetch<'scope>(
+        &self,
+        scope: &'scope Scope<'scope, '_>,
+        images: &'scope ImageStore<'scope>,
+        selected: usize,
+        encoder: RasterEncoder,
+        wininfo: &'scope Wininfo,
+    ) {
+        let per_page = self.layout.per_page();
+        let first = (selected / per_page + 1) * per_page;
+        let end = (first + per_page).min(images.len());
+        let size = self.layout.thumbnail_size(&encoder, wininfo);
+        images.prefetch_thumbnails(scope, first..end, size, wininfo);
+    }
+
     fn draw_page(
-        &mut self,
+        &self,
         buf: &mut Vec<u8>,
-        images: &[DynamicImage],
+        images: &ImageStore,
         first: usize,
         encoder: &RasterEncoder,
         wininfo: &Wininfo,
     ) -> Result<()> {
         let layout = self.layout;
-        let is_ascii = encoder == &RasterEncoder::Ascii;
         let end = (first + layout.per_page()).min(images.len());
+        let size = layout.thumbnail_size(encoder, wininfo);
 
-        // rounded down, so a thumbnail never spills into its border
-        let (width, height) = if is_ascii {
-            (format!("{}c", layout.width), format!("{}c", layout.height))
-        } else {
-            let cell_width = wininfo.spx_width as f32 / wininfo.sc_width as f32;
-            let cell_height = wininfo.spx_height as f32 / wininfo.sc_height as f32;
-            (
-                format!("{}px", (cell_width * layout.width as f32) as u32),
-                format!("{}px", (cell_height * layout.height as f32) as u32),
-            )
-        };
+        let thumbnails = (first..end)
+            .into_par_iter()
+            .map(|index| images.thumbnail(index, &size, wininfo))
+            .collect::<Vec<_>>();
 
-        self.thumbnails[first..end]
-            .par_iter_mut()
-            .zip(&images[first..end])
-            .filter(|(thumbnail, _)| thumbnail.is_none())
-            .try_for_each(|(thumbnail, image)| -> Result<()> {
-                *thumbnail = Some(image.resize_plus(
-                    wininfo,
-                    Some(&width),
-                    Some(&height),
-                    is_ascii,
-                    true,
-                )?);
-                Ok(())
-            })?;
-
-        for (spot, thumbnail) in self.thumbnails[first..end].iter().flatten().enumerate() {
+        for (spot, thumbnail) in thumbnails.into_iter().enumerate() {
             let (x, y) = layout.position(spot);
+            if images.error(first + spot).is_some() {
+                show_broken(buf, (x, y), (layout.width, layout.height))?;
+                continue;
+            }
             // encoders may scroll to make room, which is harmless from the top
             queue!(buf, MoveTo(0, 0))?;
             encoder.encode_image(thumbnail, buf, wininfo, None, Some((x + 1, y + 1)))?;

@@ -367,9 +367,7 @@ impl McatFile {
                 )?
             }
             McatKind::Html => html_to_image(self)?,
-            McatKind::Video => anyhow::bail!(
-                "Cannot turn video format to image, this is most likely a bug and should not reach here."
-            ),
+            McatKind::Video => anyhow::bail!("videos can't be shown as an image"),
             McatKind::Gif => image::load_from_memory(&self.bytes)?,
             McatKind::Image => image::load_from_memory(&self.bytes)?,
             McatKind::Svg => {

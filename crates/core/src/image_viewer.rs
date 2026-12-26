@@ -14,12 +14,40 @@ use std::{
 };
 use unicode_width::UnicodeWidthStr;
 
+/// marks a broken file: a faint texture with a badge in its center
+pub fn show_broken(
+    out: &mut impl Write,
+    (x, y): (u16, u16),
+    (width, height): (u16, u16),
+) -> io::Result<()> {
+    let texture = |n: usize| format!("\x1b[38;2;51;51;60m{}\x1b[0m", "░".repeat(n));
+    let badge: String = " ! broken ".chars().take(width as usize).collect();
+    let left = (width as usize - badge.width()) / 2;
+    let right = width as usize - badge.width() - left;
+
+    for row in 0..height {
+        let line = if row == height.saturating_sub(1) / 2 {
+            format!(
+                "{}\x1b[38;2;20;20;26m\x1b[48;2;240;113;120m{badge}\x1b[0m{}",
+                texture(left),
+                texture(right)
+            )
+        } else {
+            texture(width as usize)
+        };
+        queue!(out, MoveTo(x, y + row), Print(line))?;
+    }
+
+    Ok(())
+}
+
 /// the name in the divider, with the counter and the help hint under it
 pub fn show_status_bar(
     out: &mut impl Write,
     term_width: u16,
     term_height: u16,
     name: &str,
+    error: Option<&str>,
     current_image: usize,
     max_images: usize,
     zoom: Option<String>,
@@ -32,8 +60,18 @@ pub fn show_status_bar(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| name.to_owned());
-    let file_name = keep_end(&file_name, width.saturating_sub(4));
-    let line = width.saturating_sub(file_name.width() + 2);
+
+    let (label, color) = match error {
+        // a broken file gets its reason shown
+        Some(error) => {
+            let mut label = format!(" {file_name}: {error} ");
+            while label.width() > width.saturating_sub(4) && label.pop().is_some() {}
+            (label, "\x1b[1;37;41m")
+        }
+        None => (keep_end(&file_name, width.saturating_sub(4)), "\x1b[1;36m"),
+    };
+
+    let line = width.saturating_sub(label.width() + 2);
     let left = "─".repeat(line / 2);
     let right = "─".repeat(line - line / 2);
 
@@ -45,14 +83,16 @@ pub fn show_status_bar(
     let counter_pos = width.saturating_sub(counter.width()) / 2;
     let hint_pos = width.saturating_sub(hint.width() + 1);
 
-    let (dim, highlight, reset) = ("\x1b[90m", "\x1b[1;36m", "\x1b[0m");
+    let (dim, reset) = ("\x1b[90m", "\x1b[0m");
 
     queue!(
         out,
         MoveTo(0, name_line),
         Print(format!(
-            "{dim}{left}{reset} {highlight}{file_name}{reset} {dim}{right}{reset}"
+            "{dim}{left}{reset} {color}{label}{reset} {dim}{right}{reset}"
         )),
+        MoveTo(0, info_line),
+        Print("\x1b[2K"), // the last counter might have been wider
         MoveTo(counter_pos as u16, info_line),
         Print(format!("{dim}{counter}{reset}")),
     )?;
