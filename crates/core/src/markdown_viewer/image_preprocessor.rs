@@ -1,3 +1,4 @@
+use std::sync::LazyLock;
 use std::{collections::HashMap, path::Path};
 
 use anyhow::Context;
@@ -380,25 +381,34 @@ struct ImageUrl {
     height: Option<u32>,
 }
 
+static SIZE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d+[a-z%]*)?x(\d+[a-z%]*)?$").unwrap());
+
 fn extract_image_urls<'a>(node: &'a AstNode<'a>, wininfo: &Wininfo, urls: &mut Vec<ImageUrl>) {
     let data = node.data.borrow();
     if let NodeValue::Image(image_node) = &data.value {
-        let regex = Regex::new(r"^([^#]+)(?:#(\d+[a-z%]*)?x(\d+[a-z%]*)?)?$").unwrap();
-        if let Some(captures) = regex.captures(&image_node.url)
-            && let Some(base_url) = captures.get(1)
-        {
-            let width = captures
-                .get(2)
-                .and_then(|v| wininfo.dim_to_px(v.as_str(), SizeDirection::Width).ok());
-            let height = captures
-                .get(3)
-                .and_then(|v| wininfo.dim_to_px(v.as_str(), SizeDirection::Height).ok());
+        // split before matching: an embedded image makes a url of many megabytes.
+        // a `#` not followed by a size is part of the name, as in `c#.png`
+        let url = image_node.url.as_str();
+        let sized = url
+            .rsplit_once('#')
+            .and_then(|(base, size)| Some((base, SIZE_RE.captures(size)?)));
+        let (base_url, captures) = match sized {
+            Some((base, captures)) => (base, Some(captures)),
+            None => (url, None),
+        };
+        if !base_url.is_empty() {
+            let dim = |i| captures.as_ref().and_then(|c| c.get(i));
+            let width =
+                dim(1).and_then(|v| wininfo.dim_to_px(v.as_str(), SizeDirection::Width).ok());
+            let height =
+                dim(2).and_then(|v| wininfo.dim_to_px(v.as_str(), SizeDirection::Height).ok());
 
             // if no explicit width and we're in a table, cap to column share
             let width = width.or_else(|| table_column_width(node, wininfo));
 
             urls.push(ImageUrl {
-                base_url: base_url.as_str().to_owned(),
+                base_url: base_url.to_owned(),
                 original_url: image_node.url.clone(),
                 width,
                 height,

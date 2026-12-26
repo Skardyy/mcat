@@ -1,5 +1,6 @@
 ## Src
 
+- perf(markdown_viewer): split `#` before matching the image for size suffix, base64 image is heavy to regex
 - perf(interactive_viewer): load images lazily for less memory and a faster grid
 - feat(interactive_viewer): added a new `o` keymap, giving an lsix like viewer (#98)
 - feat(interactive_viewer): make the prompt cleaner, showing the file name and having help as a popup
