@@ -130,8 +130,7 @@ pub const GRID_KEYS: &[(&str, &str)] = &[
     ("hjkl / arrows", "select"),
     ("ctrl u / d", "page up / down"),
     ("g / G", "first / last"),
-    ("enter", "open"),
-    ("o / esc", "back"),
+    ("enter / o / esc", "open"),
     ("q", "quit"),
 ];
 
@@ -274,7 +273,6 @@ pub fn run_interactive_viewer(
                             current_image = index;
                             grid_cursor = None;
                         }
-                        GridAction::Back => grid_cursor = None,
                         GridAction::Help => help_open = true,
                         GridAction::Quit => break 'outer,
                         GridAction::Nothing => continue,

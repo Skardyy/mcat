@@ -99,7 +99,6 @@ impl GridLayout {
 pub enum GridAction {
     Select(usize),
     Open,
-    Back,
     Quit,
     Help,
     Nothing,
@@ -122,8 +121,8 @@ pub fn handle_key(key: KeyEvent, selected: usize, total: usize, layout: GridLayo
         }
         KeyCode::Char('g') => 0,
         KeyCode::Char('G') => last,
-        KeyCode::Enter => return GridAction::Open,
-        KeyCode::Char('o') | KeyCode::Esc => return GridAction::Back,
+        // leaving always lands on the highlighted image
+        KeyCode::Enter | KeyCode::Char('o') | KeyCode::Esc => return GridAction::Open,
         KeyCode::Char('q') => return GridAction::Quit,
         KeyCode::Char('?') => return GridAction::Help,
         _ => selected,
