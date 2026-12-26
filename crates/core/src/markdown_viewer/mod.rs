@@ -1,3 +1,4 @@
+pub mod base64_stash;
 pub mod html_preprocessor;
 pub mod image_preprocessor;
 pub mod render;
@@ -28,12 +29,14 @@ pub fn md_to_ansi(
     markdown_file_path: Option<&Path>,
 ) -> Result<String> {
     let _section = trace::section!("render markdown");
-    let md = html_preprocessor::process(md);
+    let (slim, images) = base64_stash::stash(md);
+    let slim = html_preprocessor::process(&slim);
 
     let arena = Arena::new();
     let opts = comrak_options();
     let root = info_span!("markdown parsing").in_scope(|| {
-        let root = comrak::parse_document(&arena, &md, &opts);
+        let root = comrak::parse_document(&arena, &slim, &opts);
+        base64_stash::unstash_ast(root, &images);
         preprocess_ast(root);
         root
     });
