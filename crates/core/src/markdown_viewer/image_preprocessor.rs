@@ -7,7 +7,6 @@ use base64::Engine;
 use comrak::nodes::{AstNode, NodeValue};
 use futures::stream::{self, StreamExt};
 use image::{DynamicImage, GenericImageView};
-use itertools::Itertools;
 use rasteroid::Encoder;
 use rasteroid::term_misc::SizeDirection;
 use rasteroid::term_misc::Wininfo;
@@ -365,28 +364,38 @@ pub struct ImageElement {
     pub img: String,
 }
 
-impl ImageElement {
-    pub fn insert_into_text(&self, text: &mut String) {
-        if !self.is_ok {
-            return;
-        }
+// swaps every placeholder line for the matching line of its image, building the text once
+pub fn insert_images<'a>(text: &str, images: impl Iterator<Item = &'a ImageElement>) -> String {
+    let images: Vec<(&str, Vec<&str>)> = images
+        .filter(|image| image.is_ok)
+        .filter_map(|image| {
+            let placeholder = image.placeholder.lines().next().filter(|l| !l.is_empty())?;
+            Some((placeholder, image.img.lines().collect()))
+        })
+        .collect();
 
-        let img = self
-            .img
-            .lines()
-            .map(|line| format!("{UNDERLINE_OFF}{}", line))
-            .join("\n");
-        let placeholder_line = self.placeholder.lines().nth(0).unwrap_or_default();
-
-        loop {
-            if !text.contains(placeholder_line) {
-                break;
-            }
-            for img_line in img.lines() {
-                *text = text.replacen(placeholder_line, img_line, 1);
-            }
+    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    for (placeholder, lines) in &images {
+        for ((at, _), line) in text.match_indices(placeholder).zip(lines.iter().cycle()) {
+            found.push((at, placeholder.len(), line));
         }
     }
+    found.sort_unstable_by_key(|(at, ..)| *at);
+
+    let extra: usize = found
+        .iter()
+        .map(|(.., line)| line.len() + UNDERLINE_OFF.len())
+        .sum();
+    let mut out = String::with_capacity(text.len() + extra);
+    let mut done = 0;
+    for (at, len, line) in found {
+        out.push_str(&text[done..at]);
+        out.push_str(UNDERLINE_OFF);
+        out.push_str(line);
+        done = at + len;
+    }
+    out.push_str(&text[done..]);
+    out
 }
 
 #[derive(Debug)]

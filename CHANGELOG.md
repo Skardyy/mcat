@@ -1,5 +1,6 @@
 ## Src
 
+- perf(markdown_viewer): reconstruct the markdown with images rather then replace placeholder with image 1 by 1
 - perf(html_preprocessor): replace base64 to dummy before processing the html, embedded images add alot of time here
 - feat: added new emby theme (#139, im-n1)
 - perf(markdown_viewer): split `#` before matching the image for size suffix, base64 image is heavy to regex

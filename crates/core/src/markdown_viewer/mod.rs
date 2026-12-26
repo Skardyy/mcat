@@ -87,9 +87,7 @@ pub fn md_to_ansi(
     let mut res = output.replace(RESET, &format!("{RESET}{}", ctx.theme.foreground.fg));
 
     // replace images
-    for (_, img) in ctx.image_preprocessor.mapper {
-        img.insert_into_text(&mut res);
-    }
+    res = image_preprocessor::insert_images(&res, ctx.image_preprocessor.mapper.values());
 
     // apply horizontal padding
     if padding > 0 {
