@@ -10,7 +10,10 @@ use std::{
 use anyhow::Result;
 use image::DynamicImage;
 use rasteroid::{image_extended::InlineImage, term_misc::Wininfo};
-use rayon::{ThreadPool, ThreadPoolBuilder};
+use rayon::{
+    ThreadPool, ThreadPoolBuilder,
+    iter::{IntoParallelIterator, ParallelIterator},
+};
 
 use crate::{config::McatConfig, mcat_file::McatFile};
 
@@ -68,7 +71,7 @@ impl<'a> ImageStore<'a> {
             errors: (0..len).map(|_| OnceLock::new()).collect(),
             source,
             config,
-            prefetch_pool: ThreadPoolBuilder::new().num_threads(1).build()?,
+            prefetch_pool: ThreadPoolBuilder::new().build()?,
             prefetching: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
         })
@@ -147,12 +150,11 @@ impl<'a> ImageStore<'a> {
         scope.spawn(move || {
             self.prefetch_pool.install(|| {
                 // one at a time, leaving the rest of the cores to the page on screen
-                for index in indices {
-                    if self.stopped.load(Ordering::Relaxed) {
-                        break;
+                indices.into_par_iter().for_each(|index| {
+                    if !self.stopped.load(Ordering::Relaxed) {
+                        self.thumbnail(index, &size, wininfo);
                     }
-                    self.thumbnail(index, &size, wininfo);
-                }
+                });
             });
             self.prefetching.store(false, Ordering::Relaxed);
         });
