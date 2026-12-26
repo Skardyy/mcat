@@ -3,22 +3,31 @@ use base64::Engine;
 use base64::engine::general_purpose;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use std::fs::File;
 use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::protocol::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use crate::fetch_manager::BrowserConfig;
+use crate::{fetch_manager::BrowserConfig, prompter::RUNTIME};
 
 pub struct ChromeHeadless {
     process: Arc<Mutex<Child>>,
     port: u16,
+    // held for as long as this chrome is alive
+    _lock: File,
 }
+
+// the chrome renders are currently sharing, gone once the last of them drops it
+static SHARED: Mutex<Weak<ChromeHeadless>> = Mutex::new(Weak::new());
+
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const SHOT_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn find_available_port() -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -28,7 +37,24 @@ fn find_available_port() -> Result<u16> {
 }
 
 impl ChromeHeadless {
-    pub async fn new(uri: &str) -> Result<Self> {
+    /// the running chrome, or a new one if no render is using one
+    pub fn shared() -> Result<Arc<Self>> {
+        let mut shared = SHARED.lock().unwrap();
+        if let Some(chrome) = shared.upgrade() {
+            return Ok(chrome);
+        }
+
+        // a second chrome on the same profile never starts, so other mcat processes wait here
+        let lock = File::create(std::env::temp_dir().join("mcat-chrome.lock"))?;
+        lock.lock()?;
+
+        let chrome = Arc::new(RUNTIME.block_on(Self::new(lock))?);
+        tracing::info!("started headless chrome");
+        *shared = Arc::downgrade(&chrome);
+        Ok(chrome)
+    }
+
+    async fn new(lock: File) -> Result<Self> {
         let browser_config = BrowserConfig::default().context("chromium isn't installed. either install it manually (chrome/msedge will do so too) or call `mcat --fetch-chromium`")?;
         let path = browser_config.path;
         let port = find_available_port()?;
@@ -86,7 +112,7 @@ impl ChromeHeadless {
                 "--disable-renderer-backgrounding",
                 "--disable-backgrounding-occluded-windows",
                 "--disable-ipc-flooding-protection",
-                uri,
+                "about:blank",
             ])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -95,12 +121,13 @@ impl ChromeHeadless {
         // make sure the process is always killed 100% (windows suck)
         let shutdown = rasteroid::term_misc::setup_signal_handler();
         let pc_arc = Arc::new(Mutex::new(process));
-        let shutdown_arc = pc_arc.clone();
+        let watched = Arc::downgrade(&pc_arc);
         tokio::spawn(async move {
-            loop {
+            // ends with its chrome, an older one must not exit before the current one is killed
+            while let Some(process) = watched.upgrade() {
                 if shutdown.load(Ordering::SeqCst) {
-                    let mut process = shutdown_arc.lock().unwrap();
-                    process.kill().unwrap();
+                    let mut process = process.lock().unwrap();
+                    let _ = process.kill();
                     std::process::exit(1);
                 };
                 tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -110,14 +137,20 @@ impl ChromeHeadless {
         let instance = Self {
             process: pc_arc,
             port,
+            _lock: lock,
         };
 
-        instance.wait_for_server().await?;
+        timeout(START_TIMEOUT, instance.wait_for_server())
+            .await
+            .context("headless chrome didn't start in time")??;
         Ok(instance)
     }
 
     async fn wait_for_server(&self) -> Result<()> {
         loop {
+            if let Some(status) = self.process.lock().unwrap().try_wait()? {
+                anyhow::bail!("headless chrome exited while starting: {status}");
+            }
             match timeout(
                 Duration::from_millis(2000),
                 TcpStream::connect(format!("127.0.0.1:{}", self.port)),
@@ -130,13 +163,33 @@ impl ChromeHeadless {
         }
     }
 
-    pub async fn capture_screenshot(&self) -> Result<Vec<u8>> {
-        let endpoint = self.get_websocket_endpoint().await?;
-        let (mut ws_stream, _) = tokio_tungstenite::connect_async(&endpoint).await?;
+    /// renders the page in a tab of its own, so renders can run together
+    pub async fn capture_screenshot(&self, url: &str) -> Result<Vec<u8>> {
+        let (tab, endpoint) = timeout(START_TIMEOUT, self.open_tab()).await??;
+        let shot = timeout(SHOT_TIMEOUT, self.capture_tab(&endpoint, url))
+            .await
+            .context("headless chrome timed out taking a screenshot");
+        let close = format!("http://127.0.0.1:{}/json/close/{tab}", self.port);
+        let _ = timeout(START_TIMEOUT, reqwest::get(close)).await;
+        shot?
+    }
+
+    async fn capture_tab(&self, endpoint: &str, url: &str) -> Result<Vec<u8>> {
+        let (mut ws_stream, _) = tokio_tungstenite::connect_async(endpoint).await?;
 
         // Get the page ready
         self.send_command(&mut ws_stream, 1, "Page.enable", None, true)
             .await?;
+
+        // not waiting for the reply
+        self.send_command(
+            &mut ws_stream,
+            5,
+            "Page.navigate",
+            Some(json!({ "url": url })),
+            false,
+        )
+        .await?;
         self.wait_for_load_event(&mut ws_stream).await?;
 
         //  Get layout metrics
@@ -190,7 +243,7 @@ impl ChromeHeadless {
                 &mut ws_stream,
                 4,
                 "Page.captureScreenshot",
-                Some(json!({ "format": "png", "captureBeyondViewport": true })),
+                Some(json!({ "format": "png", "captureBeyondViewport": true, "optimizeForSpeed": true })),
                 true,
             )
             .await?;
@@ -200,11 +253,6 @@ impl ChromeHeadless {
             .context("failed to get screenshot")?;
         let bytes = general_purpose::STANDARD.decode(screenshot_data)?;
 
-        {
-            let mut process = self.process.lock().unwrap();
-            let _ = process.kill();
-        }
-
         tracing::info!(
             size = bytes.len(),
             "captured screenshot via headless chrome"
@@ -212,22 +260,16 @@ impl ChromeHeadless {
         Ok(bytes)
     }
 
-    async fn get_websocket_endpoint(&self) -> Result<String> {
-        // shouldn't really go over 1 and even
-        let max_attempts = 10;
-        for _ in 1..=max_attempts {
-            let url = format!("http://127.0.0.1:{}/json", self.port);
-            let body = reqwest::get(&url).await?.text().await?;
-            let json: Value = serde_json::from_str(&body)?;
-            if let Some(arr) = json.as_array()
-                && let Some(page) = arr.iter().find(|entry| entry["type"] == "page")
-                && let Some(ws_url) = page["webSocketDebuggerUrl"].as_str()
-            {
-                return Ok(ws_url.to_owned());
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        anyhow::bail!("Failed to get websocket for headless chrome")
+    // the id of a new empty tab and the websocket to drive it
+    async fn open_tab(&self) -> Result<(String, String)> {
+        let url = format!("http://127.0.0.1:{}/json/new?about:blank", self.port);
+        let body = reqwest::Client::new().put(url).send().await?.text().await?;
+        let tab: Value = serde_json::from_str(&body)?;
+        let id = tab["id"].as_str().context("chrome didn't open a tab")?;
+        let endpoint = tab["webSocketDebuggerUrl"]
+            .as_str()
+            .context("failed to get websocket for headless chrome")?;
+        Ok((id.to_owned(), endpoint.to_owned()))
     }
 
     async fn send_command(
@@ -270,22 +312,6 @@ impl ChromeHeadless {
         &self,
         ws_stream: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     ) -> Result<()> {
-        // perhaps it was already loaded..
-        let ready_state = self
-            .send_command(
-                ws_stream,
-                100,
-                "Runtime.evaluate",
-                Some(json!({ "expression": "document.readyState" })),
-                true,
-            )
-            .await?;
-        if let Some(state) = ready_state["result"]["value"].as_str()
-            && state == "complete"
-        {
-            return Ok(());
-        }
-
         while let Some(msg) = ws_stream.next().await {
             let msg = msg?;
             if let Message::Text(text) = msg
@@ -304,5 +330,7 @@ impl Drop for ChromeHeadless {
     fn drop(&mut self) {
         let mut process = self.process.lock().unwrap();
         let _ = process.kill();
+        // gone before the next one takes the profile
+        let _ = process.wait();
     }
 }

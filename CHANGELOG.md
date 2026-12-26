@@ -1,5 +1,6 @@
 ## Src
 
+- fix(mcat): stop deadlock when 2 mcats trying to screenshot html at the same time using headless chrome
 - fix(markdown_viewer): handle relative path images inside merged markdown better
 - perf(markdownify): push images directly into the buffer, saving a needless copy
 - perf(mcat): fixing a double copy/convert to markdown on a file that is already markdown
