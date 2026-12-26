@@ -25,9 +25,20 @@ pub struct Wininfo {
     pub needs_inline: bool,
 }
 
+// Simd only exists on these two, it picks avx2/neon at runtime and falls back by itself
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) fn base64_engine() -> base64::engine::Simd {
+    base64::engine::Simd::standard(general_purpose::PAD)
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) fn base64_engine() -> general_purpose::GeneralPurpose {
+    general_purpose::STANDARD
+}
+
 /// Encodes raw image bytes as base64.
 pub fn image_to_base64(img: &[u8]) -> String {
-    general_purpose::STANDARD.encode(img)
+    base64_engine().encode(img)
 }
 
 /// Turns a horizontal cell offset into a `\x1b[NC` escape sequence. Returns `""` for `None`.

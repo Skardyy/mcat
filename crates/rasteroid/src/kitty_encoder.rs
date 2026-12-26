@@ -12,7 +12,8 @@ use crate::{
     RasterEncoder, VideoFrame,
     error::RasterError,
     term_misc::{
-        self, EnvIdentifiers, Wininfo, image_to_base64, loc_to_terminal, offset_to_terminal,
+        self, EnvIdentifiers, Wininfo, base64_engine, image_to_base64, loc_to_terminal,
+        offset_to_terminal,
     },
 };
 
@@ -266,7 +267,7 @@ fn process_frame(
         transmit_shm(data, out, first_opts, shm_name, tmux)?;
         return Ok(());
     }
-    let base64 = general_purpose::STANDARD.encode(data);
+    let base64 = base64_engine().encode(data);
     chunk_base64(
         &base64,
         out,
