@@ -1,7 +1,7 @@
 use itertools::Itertools;
 use regex::Regex;
 use scraper::{ElementRef, Html};
-use std::{cell::Cell, collections::HashMap, sync::LazyLock};
+use std::{borrow::Cow, cell::Cell, collections::HashMap, sync::LazyLock};
 
 macro_rules! heading_processor {
     ($level:expr) => {
@@ -487,10 +487,53 @@ impl ProcessingContext {
     }
 }
 
-static BASE64_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/=]{1024,}").unwrap());
 // U+FDD0 is reserved
 static STAND_IN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("\u{FDD0}([0-9]+)\u{FDD0}").unwrap());
+
+fn stash_base64<'a>(text: &'a str, images: &mut Vec<&'a str>) -> String {
+    const MARKER: &str = ";base64,";
+    const MIN: usize = 1024;
+    let is_base64 = |b: u8| {
+        (b.wrapping_sub(b'0') < 10) // 0-9
+            | ((b | 32).wrapping_sub(b'a') < 26) // A-Z and a-z
+            | (b == b'+')
+            | (b == b'/')
+            | (b == b'=')
+    };
+    let (mut out, mut done) = (String::new(), 0);
+
+    let mut from = 0;
+    // start from markers
+    while let Some(marker) = text[from..].find(MARKER) {
+        let start = from + marker + MARKER.len();
+        let rest = &text[start..];
+        let bytes = rest.as_bytes();
+        // no short circuit inside a block, so the compiler can check it all at once
+        // hoping compiler chan will simd it :)
+        let whole = 64
+            * bytes
+                .as_chunks::<64>()
+                .0
+                .iter()
+                .take_while(|c| c.iter().fold(true, |ok, &b| ok & is_base64(b)))
+                .count();
+        // find where it stops within blocks
+        let len = whole + bytes[whole..].iter().take_while(|&&b| is_base64(b)).count();
+        from = start + len;
+        if len < MIN {
+            continue;
+        }
+
+        // stash
+        out.push_str(&text[done..start]);
+        out.push_str(&format!("\u{FDD0}{}\u{FDD0}", images.len()));
+        images.push(&rest[..len]);
+        done = start + len;
+    }
+    out.push_str(&text[done..]);
+    out
+}
 
 #[tracing::instrument(name = "html preprocessing", skip_all)]
 pub fn process(markdown: &str) -> String {
@@ -498,10 +541,7 @@ pub fn process(markdown: &str) -> String {
 
     // embedded images are megabytes with no html in them
     let mut images = Vec::new();
-    let slim = BASE64_RE.replace_all(markdown, |caps: &regex::Captures| {
-        images.push(caps[0].to_owned());
-        format!("\u{FDD0}{}\u{FDD0}", images.len() - 1)
-    });
+    let slim = stash_base64(markdown, &mut images);
 
     let escaped_markdown = ctx.escape_unknown_elements(&slim);
     let document = Html::parse_fragment(&escaped_markdown);
@@ -511,8 +551,11 @@ pub fn process(markdown: &str) -> String {
 
     STAND_IN_RE
         .replace_all(&result, |caps: &regex::Captures| {
-            let image = caps[1].parse().ok().and_then(|i: usize| images.get(i));
-            image.map_or(&caps[0], |v| v.as_str()).to_owned()
+            // borrowed, so the image is copied once into the result and not twice
+            match caps[1].parse().ok().and_then(|i: usize| images.get(i)) {
+                Some(&image) => Cow::Borrowed(image),
+                None => Cow::Owned(caps[0].to_owned()),
+            }
         })
         .into_owned()
 }
@@ -837,6 +880,7 @@ mod tests {
             format!("```\n<div>{url}</div>\n```\n\n`{url}`"),
             format!("\u{FDD0}7\u{FDD0} mcat-base64-0- ;base64,short ![a]({url})"),
             format!("| {url} |\n\n> {url}\n\n![b](data:x;base64,{long}\n{long})"),
+            format!("`;base64,` {} ![a]({url})", "word ".repeat(300)),
         ] {
             assert_eq!(process(&untouched), untouched);
         }
