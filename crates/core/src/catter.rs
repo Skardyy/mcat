@@ -113,9 +113,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         Some(OutputFormat::Md) => {
             let result = {
                 let _section = trace::section!("convert to markdown");
-                mcat_file
-                    .to_markdown_input(config.inline_images_in_md)
-                    .and_then(|input| Ok(input.convert()?))
+                mcat_file.to_markdown(config.inline_images_in_md)
             };
             let Some(md) = or_report(config, mcat_file, result) else {
                 return Ok(true);
@@ -169,9 +167,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         None => {
             let result = {
                 let _section = trace::section!("convert to markdown");
-                mcat_file
-                    .to_markdown_input(config.inline_images_in_md)
-                    .and_then(|input| Ok(input.convert()?))
+                mcat_file.to_markdown(config.inline_images_in_md)
             };
             let Some(md) = or_report(config, mcat_file, result) else {
                 return Ok(true);
@@ -185,6 +181,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
             let content = match use_color {
                 true => {
                     markdown_viewer::md_to_ansi(&md, config.clone(), mcat_file.path.as_deref())?
+                        .into()
                 }
                 false => md,
             };

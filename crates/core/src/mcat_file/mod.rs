@@ -17,6 +17,7 @@ use lzma_rust2::XzReader;
 use markdownify::MarkdownifyInput;
 use rasteroid::{RasterEncoder, image_extended::InlineImage, term_misc::Wininfo};
 use std::{
+    borrow::Cow,
     fs,
     io::{Cursor, Read},
     path::{Path, PathBuf},
@@ -258,8 +259,22 @@ impl McatFile {
         })
     }
 
+    /// markdown is borrowed as it is, everything else gets converted
+    pub fn to_markdown(&self, inline_images: bool) -> Result<Cow<'_, str>> {
+        if self.kind != McatKind::Markdown {
+            let md = self.to_markdown_input(inline_images)?.convert()?;
+            return Ok(Cow::Owned(md));
+        }
+
+        let (md, _, had_errors) = encoding_rs::UTF_8.decode(&self.bytes);
+        if had_errors {
+            anyhow::bail!("Failed to decode as text");
+        }
+        Ok(md)
+    }
+
     pub fn to_html(&self, theme: &Theme, inline_images: bool) -> Result<String> {
-        let md = self.to_markdown_input(inline_images)?.convert()?;
+        let md = self.to_markdown(inline_images)?;
         let html = markdown_viewer::md_to_html(&md, theme);
 
         Ok(html)
