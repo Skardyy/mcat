@@ -53,7 +53,17 @@ pub fn stash(text: &str) -> (String, Vec<&str>) {
     (out, images)
 }
 
-fn unstash<'a>(text: &'a str, images: &[&str]) -> Cow<'a, str> {
+pub fn unstash<'a>(text: &'a str, images: &[&'a str]) -> Cow<'a, str> {
+    // text that is only a stand in only
+    let only = text
+        .strip_prefix('\u{FDD0}')
+        .and_then(|t| t.strip_suffix('\u{FDD0}'))
+        .and_then(|i| i.parse().ok())
+        .and_then(|i: usize| images.get(i));
+    if let Some(&image) = only {
+        return Cow::Borrowed(image);
+    }
+
     STAND_IN_RE.replace_all(text, |caps: &regex::Captures| {
         // borrowed, so the image is copied once into the result and not twice
         match caps[1].parse().ok().and_then(|i: usize| images.get(i)) {
@@ -78,8 +88,15 @@ pub fn unstash_ast<'a>(root: &'a AstNode<'a>, images: &[&str]) {
                     *text = restored.into();
                 }
             }
-            NodeValue::Link(link) | NodeValue::Image(link) => {
+            NodeValue::Link(link) => {
                 restore(&mut link.url);
+                restore(&mut link.title);
+            }
+            NodeValue::Image(link) => {
+                // a data uri keeps its stand in, the image preprocessor reads the stash itself
+                if !link.url.starts_with("data:") {
+                    restore(&mut link.url);
+                }
                 restore(&mut link.title);
             }
             NodeValue::WikiLink(link) => restore(&mut link.url),
@@ -154,6 +171,7 @@ mod tests {
                 _ => 0,
             })
             .sum();
-        assert_eq!(found, 5);
+        // all but the image, which keeps its stand-in
+        assert_eq!(found, 4);
     }
 }

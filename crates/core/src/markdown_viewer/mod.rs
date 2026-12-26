@@ -53,7 +53,7 @@ pub fn md_to_ansi(
 
     let ps = two_face::syntax::extra_newlines();
     let theme = config.theme.to_custom();
-    let image_preprocessor = ImagePreprocessor::new(root, &config, markdown_file_path)?;
+    let image_preprocessor = ImagePreprocessor::new(root, &config, markdown_file_path, &images)?;
     let _rendering = info_span!("rendering").entered();
     let mut ctx = AnsiContext {
         ps,

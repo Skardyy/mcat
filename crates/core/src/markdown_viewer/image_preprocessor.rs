@@ -25,7 +25,7 @@ use crate::{
     scrapy::{MediaScrapeOptions, scrape_biggest_media},
 };
 
-use super::render::UNDERLINE_OFF;
+use super::{base64_stash, render::UNDERLINE_OFF};
 
 fn is_local_path(url: &str) -> bool {
     !url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with("data:")
@@ -42,10 +42,11 @@ fn base64_engine() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
 
-fn handle_data_uri(url: &str) -> Option<McatFile> {
+fn handle_data_uri(url: &str, images: &[&str]) -> Option<McatFile> {
     let rest = url.strip_prefix("data:")?;
     let (_, data) = rest.split_once("base64,")?;
-    let bytes = base64_engine().decode(data).ok()?;
+    let data = base64_stash::unstash(data, images);
+    let bytes = base64_engine().decode(data.as_bytes()).ok()?;
     McatFile::from_bytes(bytes, None, None, None, true).ok()
 }
 
@@ -99,6 +100,7 @@ impl ImagePreprocessor {
         node: &'a AstNode<'a>,
         conf: &McatConfig,
         markdown_file_path: Option<&Path>,
+        images: &[&str],
     ) -> Result<Self> {
         let _section = trace::section!("image preprocessing");
         let encoder = conf
@@ -165,11 +167,12 @@ impl ImagePreprocessor {
             let _ = tx.send((url_count + i, url, file));
         }
 
-        // fetch and send urls into workers
-        let fetcher = {
+        // fetch and send urls into workers, scoped so they can borrow the stashed images
+        let section = tracing::Span::current();
+        let mapper: HashMap<String, ImageElement> = std::thread::scope(|scope| {
             let bar = conf.bar.clone();
             let markdown_dir = markdown_dir.map(|p| p.to_path_buf());
-            std::thread::spawn(move || {
+            scope.spawn(move || {
                 RUNTIME.block_on(async {
                     stream::iter(urls.into_iter().enumerate())
                         .for_each_concurrent(16, |(i, url)| {
@@ -179,7 +182,7 @@ impl ImagePreprocessor {
                             let markdown_dir = markdown_dir.as_deref();
                             async move {
                                 let tmp = if url.base_url.starts_with("data:") {
-                                    handle_data_uri(&url.base_url)
+                                    handle_data_uri(&url.base_url, images)
                                 } else if is_local_path(&url.base_url) {
                                     match handle_local_image(&url.base_url, markdown_dir) {
                                         Ok(f) => Some(f),
@@ -201,46 +204,44 @@ impl ImagePreprocessor {
                         })
                         .await;
                 });
-            })
-        };
+            });
 
-        let section = tracing::Span::current();
-        let mapper: HashMap<String, ImageElement> = rx
-            .into_iter()
-            .par_bridge()
-            .filter_map(|(i, url, file)| {
-                let shown = match url.base_url.starts_with("data:") {
-                    true => "(in memory)",
-                    false => &url.base_url,
-                };
-                let _image = info_span!(
-                    parent: &section,
-                    "image",
-                    file = %shown,
-                    kind = ?file.kind,
-                    size = %format!("{:.1}MB", file.bytes.len() as f64 / 1e6)
-                )
-                .entered();
-                // inline math sits inside a line of text, so it gets 1 row in every mode
-                let is_inline = url.base_url.starts_with("inline:");
-                let img = if is_inline || render_mode == &MdImageMode::Small {
-                    let is_block = i >= url_count;
-                    line_image(&file, &url, is_block, conf, wininfo)
-                } else {
-                    full_image(&file, &url, conf, wininfo).map(Some)
-                };
+            rx.into_iter()
+                .par_bridge()
+                .filter_map(|(i, url, file)| {
+                    let shown = match url.base_url.starts_with("data:") {
+                        true => "(in memory)",
+                        false => &url.base_url,
+                    };
+                    let _image = info_span!(
+                        parent: &section,
+                        "image",
+                        file = %shown,
+                        kind = ?file.kind,
+                        size = %format!("{:.1}MB", file.bytes.len() as f64 / 1e6)
+                    )
+                    .entered();
+                    // inline math sits inside a line of text, so it gets 1 row in every mode
+                    let is_inline = url.base_url.starts_with("inline:");
+                    let img = if is_inline || render_mode == &MdImageMode::Small {
+                        let is_block = i >= url_count;
+                        line_image(&file, &url, is_block, conf, wininfo)
+                    } else {
+                        full_image(&file, &url, conf, wininfo).map(Some)
+                    };
 
-                img.and_then(|img| {
-                    img.map(|img| to_element(&img, i, encoder, wininfo))
-                        .transpose()
+                    img.and_then(|img| {
+                        img.map(|img| to_element(&img, i, encoder, wininfo))
+                            .transpose()
+                    })
+                    .inspect_err(
+                        |e| warn!(url = %url.base_url, error = %e, "failed to render image"),
+                    )
+                    .ok()?
+                    .map(|element| (url.original_url, element))
                 })
-                .inspect_err(|e| warn!(url = %url.base_url, error = %e, "failed to render image"))
-                .ok()?
-                .map(|element| (url.original_url, element))
-            })
-            .collect();
-
-        fetcher.join().expect("fetcher thread panicked");
+                .collect()
+        });
 
         Ok(ImagePreprocessor { mapper })
     }

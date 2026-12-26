@@ -893,7 +893,7 @@ mod tests {
             show_frontmatter: false,
             center: false,
             render_kitty_headers: false,
-            image_preprocessor: ImagePreprocessor::new(root, &conf, None).unwrap(),
+            image_preprocessor: ImagePreprocessor::new(root, &conf, None, &[]).unwrap(),
             blockquote_fenced_offset: None,
             collecting_depth: 0,
             under_header: false,
