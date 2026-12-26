@@ -114,7 +114,8 @@ impl FileTree {
             return Ok(String::new());
         }
 
-        let mut output = String::new();
+        let size = self.files.values().map(String::len).sum::<usize>();
+        let mut output = String::with_capacity(size + self.files.len() * 256);
         output.push_str("```file-tree\n");
         self.render_tree(&mut output);
         output.push_str("```\n\n");
