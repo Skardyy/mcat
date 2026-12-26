@@ -10,6 +10,7 @@ anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 clap_complete = "4.6.11"
 tracing = "0.1.44"
+tracing-forest = "0.3.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 tokio = { version = "1.54.1", default-features = false, features = ["macros"] }

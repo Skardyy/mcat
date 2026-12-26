@@ -9,6 +9,7 @@ mod mcat_file;
 mod prompter;
 mod scrapy;
 mod themes;
+mod trace;
 
 use anyhow::{Context, Result};
 use clap::{Command, CommandFactory, Parser};
@@ -24,7 +25,6 @@ use std::{
     io::{BufWriter, Read},
     path::Path,
 };
-use tracing_subscriber::EnvFilter;
 
 use crate::mcat_file::McatFile;
 use crate::prompter::RUNTIME;
@@ -50,10 +50,7 @@ fn main() -> Result<ExitCode> {
     let mut config = McatConfig::parse();
 
     if config.verbose {
-        tracing_subscriber::fmt()
-            .with_env_filter(EnvFilter::new("mcat=debug"))
-            .with_writer(std::io::stderr)
-            .init();
+        trace::init();
     }
 
     config.finalize()?;
@@ -116,6 +113,7 @@ fn main() -> Result<ExitCode> {
 
     let mut failed = false;
     let scraper_opts = MediaScrapeOptions::default();
+    let loading = trace::section!("load files");
     for i in config.input.iter() {
         if i.starts_with("https://") || i.starts_with("http://") {
             match RUNTIME.block_on(scrapy::scrape_biggest_media(
@@ -146,6 +144,8 @@ fn main() -> Result<ExitCode> {
             }
         }
     }
+
+    drop(loading);
 
     if config.testing {
         for file in &files {

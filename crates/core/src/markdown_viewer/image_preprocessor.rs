@@ -16,10 +16,11 @@ use rayon::iter::ParallelBridge;
 use rayon::iter::ParallelIterator;
 use regex::Regex;
 
-use tracing::{info, warn};
+use tracing::{info, info_span, warn};
 
 use crate::mcat_file::{McatFile, McatKind, is_latex_math};
 use crate::prompter::RUNTIME;
+use crate::trace;
 use crate::{
     config::{McatConfig, MdImageMode},
     scrapy::{MediaScrapeOptions, scrape_biggest_media},
@@ -91,6 +92,7 @@ impl ImagePreprocessor {
         conf: &McatConfig,
         markdown_file_path: Option<&Path>,
     ) -> Result<Self> {
+        let _section = trace::section!("image preprocessing");
         let encoder = conf
             .encoder
             .as_ref()
@@ -194,10 +196,23 @@ impl ImagePreprocessor {
             })
         };
 
+        let section = tracing::Span::current();
         let mapper: HashMap<String, ImageElement> = rx
             .into_iter()
             .par_bridge()
             .filter_map(|(i, url, file)| {
+                let shown = match url.base_url.starts_with("data:") {
+                    true => "(in memory)",
+                    false => &url.base_url,
+                };
+                let _image = info_span!(
+                    parent: &section,
+                    "image",
+                    file = %shown,
+                    kind = ?file.kind,
+                    size = %format!("{:.1}MB", file.bytes.len() as f64 / 1e6)
+                )
+                .entered();
                 // inline math sits inside a line of text, so it gets 1 row in every mode
                 let is_inline = url.base_url.starts_with("inline:");
                 let img = if is_inline || render_mode == &MdImageMode::Small {
@@ -286,6 +301,7 @@ fn full_image(
 }
 
 /// encodes the image and makes its placeholder
+#[tracing::instrument(name = "encode image", skip_all)]
 fn to_element(
     img: &DynamicImage,
     id: usize,

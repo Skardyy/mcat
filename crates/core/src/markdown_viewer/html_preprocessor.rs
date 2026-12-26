@@ -492,6 +492,7 @@ static BASE64_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/=]
 static STAND_IN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("\u{FDD0}([0-9]+)\u{FDD0}").unwrap());
 
+#[tracing::instrument(name = "html preprocessing", skip_all)]
 pub fn process(markdown: &str) -> String {
     let ctx = ProcessingContext::new();
 

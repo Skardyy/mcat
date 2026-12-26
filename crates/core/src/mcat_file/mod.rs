@@ -21,7 +21,6 @@ use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
 };
-use tracing::{debug, info};
 
 use self::html::html_to_image;
 use self::icon::{exe_to_image, lnk_to_image, url_to_image};
@@ -188,6 +187,11 @@ pub struct McatFile {
 }
 
 impl McatFile {
+    #[tracing::instrument(
+        name = "load file",
+        skip_all,
+        fields(path = %path.as_ref().display(), kind = tracing::field::Empty)
+    )]
     pub fn from_path(path: impl AsRef<Path>, decompress: bool) -> Result<Self> {
         let path = path.as_ref();
         let pathbuf = path.to_path_buf();
@@ -195,7 +199,7 @@ impl McatFile {
         let bytes = fs::read(path)?;
 
         let s = Self::from_bytes(bytes, Some(pathbuf), ext, None, decompress)?;
-        info!(path = %path.display(), kind = ?s.kind, "loaded file");
+        tracing::Span::current().record("kind", tracing::field::debug(&s.kind));
         Ok(s)
     }
 
@@ -285,6 +289,7 @@ impl McatFile {
     }
 
     /// the file fitted into 1 row, and into max_width if given (the screen's width otherwise)
+    #[tracing::instrument(name = "convert to image", skip_all, fields(kind = ?self.kind))]
     pub fn to_line_image(&self, config: &McatConfig, max_width: Option<u32>) -> Result<LineImage> {
         let wininfo = config
             .wininfo
@@ -329,8 +334,8 @@ impl McatFile {
         }
     }
 
+    #[tracing::instrument(name = "convert to image", skip_all, fields(kind = ?self.kind))]
     pub fn to_image(&self, config: &McatConfig, pad: bool, resize: bool) -> Result<DynamicImage> {
-        debug!(kind = ?self.kind, pad, resize, "converting to image");
         let wininfo = config
             .wininfo
             .as_ref()

@@ -7,8 +7,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-use tracing::{info, warn};
+use tracing::{Span, info, info_span, warn};
 
+use crate::trace;
 use crate::{
     config::{ColorMode, McatConfig, OutputFormat},
     interactive, markdown_viewer,
@@ -59,10 +60,13 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         }
 
         // turns things that cannot be represented to images.
+        let section = trace::section!("merge files");
+        let merging = Span::current();
         let results: Vec<_> = files
             .into_par_iter()
             .map(|v| {
                 let name = v.name();
+                let _file = info_span!(parent: &merging, "file", path = %name).entered();
                 let input = v
                     .into_markdown_friendly(config)
                     .and_then(|v| v.to_markdown_input(config.inline_images_in_md));
@@ -71,7 +75,11 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
             .collect();
         let (inputs, skipped) = skip_failed(config, results);
         failed |= skipped;
-        let (md, errors) = markdownify::convert_files(inputs)?;
+
+        let (md, errors) =
+            info_span!("join markdown").in_scope(|| markdownify::convert_files(inputs))?;
+        drop(section);
+
         failed |= !errors.is_empty();
         for (name, e) in errors {
             report_failure(config, name, e);
@@ -95,28 +103,34 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
     // converting
     match output {
         Some(OutputFormat::Html) => {
-            let result = mcat_file.to_html(&config.theme, config.inline_images_in_md);
+            let result = info_span!("convert to html")
+                .in_scope(|| mcat_file.to_html(&config.theme, config.inline_images_in_md));
             let Some(html) = or_report(config, mcat_file, result) else {
                 return Ok(true);
             };
             out.write_all(html.as_bytes())?
         }
         Some(OutputFormat::Md) => {
-            let result = mcat_file
-                .to_markdown_input(config.inline_images_in_md)
-                .and_then(|input| Ok(input.convert()?));
+            let result = {
+                let _section = trace::section!("convert to markdown");
+                mcat_file
+                    .to_markdown_input(config.inline_images_in_md)
+                    .and_then(|input| Ok(input.convert()?))
+            };
             let Some(md) = or_report(config, mcat_file, result) else {
                 return Ok(true);
             };
             out.write_all(md.as_bytes())?
         }
         Some(OutputFormat::Image) => {
+            let _section = trace::section!("render image");
             let result = mcat_file.to_image(config, false, false);
             let Some(img) = or_report(config, mcat_file, result) else {
                 return Ok(true);
             };
             let mut buf = Vec::new();
-            img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)?;
+            info_span!("encode image")
+                .in_scope(|| img.write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png))?;
             out.write_all(&buf)?;
         }
         Some(OutputFormat::Inline) => {
@@ -125,6 +139,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
                 .map(|v| v == RasterEncoder::Ascii)
                 .unwrap_or(false);
             if mcat_file.is_animated() {
+                let _section = trace::section!("render animation");
                 let result = mcat_file.to_frames(encoder);
                 let Some((mut frames, mut width, _)) = or_report(config, mcat_file, result) else {
                     return Ok(true);
@@ -136,22 +151,28 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
                 }
                 let offset = wininfo.center_offset(width as u16, is_ascii);
                 let offset = if config.no_center { None } else { Some(offset) };
-                encoder.encode_frames(&mut frames, out, wininfo, offset, None)?;
+                info_span!("encode frames")
+                    .in_scope(|| encoder.encode_frames(&mut frames, out, wininfo, offset, None))?;
             } else {
+                let _section = trace::section!("render image");
                 let result = mcat_file.to_image(config, false, true);
                 let Some(img) = or_report(config, mcat_file, result) else {
                     return Ok(true);
                 };
                 let offset = wininfo.center_offset(img.width() as u16, is_ascii);
                 let offset = if config.no_center { None } else { Some(offset) };
-                encoder.encode_image(&img, out, wininfo, offset, None)?;
+                info_span!("encode image")
+                    .in_scope(|| encoder.encode_image(&img, out, wininfo, offset, None))?;
             }
         }
         Some(OutputFormat::Interactive) => unreachable!(),
         None => {
-            let result = mcat_file
-                .to_markdown_input(config.inline_images_in_md)
-                .and_then(|input| Ok(input.convert()?));
+            let result = {
+                let _section = trace::section!("convert to markdown");
+                mcat_file
+                    .to_markdown_input(config.inline_images_in_md)
+                    .and_then(|input| Ok(input.convert()?))
+            };
             let Some(md) = or_report(config, mcat_file, result) else {
                 return Ok(true);
             };

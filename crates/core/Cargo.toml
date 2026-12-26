@@ -145,6 +145,7 @@ textwrap.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true
+tracing-forest.workspace = true
 tracing-subscriber.workspace = true
 two-face.workspace = true
 unicode-width.workspace = true

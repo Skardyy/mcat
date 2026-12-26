@@ -17,20 +17,26 @@ use render::{AnsiContext, RESET, parse_node};
 use syntect::highlighting::ThemeSet;
 
 use crate::config::{McatConfig, Theme};
+use crate::trace;
 use anyhow::{Context, Result};
 use std::path::Path;
+use tracing::info_span;
 
 pub fn md_to_ansi(
     md: &str,
     mut config: McatConfig,
     markdown_file_path: Option<&Path>,
 ) -> Result<String> {
+    let _section = trace::section!("render markdown");
     let md = html_preprocessor::process(md);
 
     let arena = Arena::new();
     let opts = comrak_options();
-    let root = comrak::parse_document(&arena, &md, &opts);
-    preprocess_ast(root);
+    let root = info_span!("markdown parsing").in_scope(|| {
+        let root = comrak::parse_document(&arena, &md, &opts);
+        preprocess_ast(root);
+        root
+    });
 
     let padding = config.padding as usize;
 
@@ -45,6 +51,7 @@ pub fn md_to_ansi(
     let ps = two_face::syntax::extra_newlines();
     let theme = config.theme.to_custom();
     let image_preprocessor = ImagePreprocessor::new(root, &config, markdown_file_path)?;
+    let _rendering = info_span!("rendering").entered();
     let mut ctx = AnsiContext {
         ps,
         theme,
