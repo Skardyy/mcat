@@ -97,6 +97,7 @@ impl From<&config::Theme> for CustomTheme {
             config::Theme::Everforest => CustomTheme::everforest(),
             config::Theme::Autumn => CustomTheme::autumn(),
             config::Theme::Spring => CustomTheme::spring(),
+            config::Theme::Emby => CustomTheme::emby(),
         }
     }
 }
@@ -232,6 +233,32 @@ impl CustomTheme {
             yellow: "#FFB347".into(),
             white: "#FFFFFF".into(),
             black: "#2e3339".into(),
+        }
+    }
+
+    pub fn emby() -> Self {
+        CustomTheme {
+            keyword: "#e45354".into(),
+            keyword_bg: "#3d2b2a".into(),
+            function: "#fcb76b".into(),
+            string: "#c6a38f".into(),
+            module: "#aa735b".into(),
+            constant: "#c6727a".into(),
+            comment: "#918a83".into(),
+            foreground: "#d7cfc6".into(),
+            guide: "#535353".into(),
+            background: "#282828".into(),
+            surface: "#323030".into(),
+            border: "#535353".into(),
+
+            red: "#e45354".into(),
+            green: "#bc937b".into(),
+            blue: "#c6727a".into(),
+            cyan: "#aa735b".into(),
+            magenta: "#96675e".into(),
+            yellow: "#fcb76b".into(),
+            white: "#d7cfc6".into(),
+            black: "#282828".into(),
         }
     }
 
