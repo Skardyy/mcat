@@ -34,6 +34,9 @@ struct PptxContext {
     in_tx_body: bool,
     in_para_pr: bool,
     in_run_pr: bool,
+    in_run: bool,
+    in_t: bool,
+    t_buf: String,
 
     in_title_shape: bool,
 
@@ -68,6 +71,9 @@ impl PptxContext {
             in_tx_body: false,
             in_para_pr: false,
             in_run_pr: false,
+            in_run: false,
+            in_t: false,
+            t_buf: String::new(),
             in_title_shape: false,
             active_hlink_rid: None,
             hlink_run_text: None,
@@ -81,6 +87,19 @@ impl PptxContext {
             relationships,
             images,
         }
+    }
+
+    fn read_run_pr(&mut self, e: &quick_xml::events::BytesStart, reader: &Reader<impl BufRead>) {
+        self.run.bold = matches!(get_attr(e, b"b", reader).as_deref(), Some("1" | "true"));
+        self.run.italic = matches!(get_attr(e, b"i", reader).as_deref(), Some("1" | "true"));
+        self.run.strike = matches!(
+            get_attr(e, b"strike", reader).as_deref(),
+            Some("sngStrike" | "dblStrike")
+        );
+        self.run.underline = matches!(
+            get_attr(e, b"u", reader).as_deref(),
+            Some(u) if u != "none"
+        );
     }
 
     fn apply_run_style(&self, text: &str) -> String {
@@ -477,16 +496,18 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
                         ctx.para.level = mar_l_to_level(mar_l);
                     }
                 }
-                b"a:rPr" if ctx.in_tx_body => {
+                b"a:r" | b"a:fld" if ctx.in_tx_body || ctx.in_cell => {
+                    ctx.in_run = true;
+                    ctx.run = RunStyle::default();
+                }
+                b"a:t" | b"m:t" if ctx.in_tx_body || ctx.in_cell => {
+                    ctx.in_t = true;
+                    ctx.t_buf.clear();
+                }
+                // Only inside a run: `<a:br><a:rPr .../></a:br>` must not style the next run.
+                b"a:rPr" if ctx.in_run => {
                     ctx.in_run_pr = true;
-                    ctx.run.bold = get_attr(&e, b"b", &reader).as_deref() == Some("1");
-                    ctx.run.italic = get_attr(&e, b"i", &reader).as_deref() == Some("1");
-                    ctx.run.strike = matches!(
-                        get_attr(&e, b"strike", &reader).as_deref(),
-                        Some("sngStrike") | Some("dblStrike")
-                    );
-                    ctx.run.underline = matches!(get_attr(&e, b"u", &reader).as_deref(),
-                                                Some(u) if u != "none");
+                    ctx.read_run_pr(&e, &reader);
                 }
                 b"a:hlinkClick" => {
                     ctx.active_hlink_rid = get_attr(&e, b"r:id", &reader);
@@ -532,6 +553,9 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
                     ctx.para.is_bullet = false;
                     ctx.para.level = 0;
                 }
+                b"a:rPr" if ctx.in_run => {
+                    ctx.read_run_pr(&e, &reader);
+                }
                 b"a:hlinkClick" => {
                     ctx.active_hlink_rid = get_attr(&e, b"r:id", &reader);
                     ctx.hlink_run_text = Some(String::new());
@@ -545,25 +569,14 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
             },
 
             Ok(Event::Text(e)) => {
-                if !ctx.in_tx_body && !ctx.in_cell {
+                if !ctx.in_t {
                     continue;
                 }
-                let raw = parse_text(&*e)?;
-                let styled = if raw.trim().is_empty() {
-                    ctx.run = RunStyle::default();
-                    raw.clone()
-                } else {
-                    let s = ctx.apply_run_style(&raw);
-                    if ctx.hlink_run_text.is_none() {
-                        ctx.run = RunStyle::default();
-                    }
-                    s
-                };
-                ctx.push_run_text(&styled, &raw);
+                ctx.t_buf.push_str(&parse_text(&*e)?);
             }
 
             Ok(Event::GeneralRef(e)) => {
-                if !ctx.in_tx_body && !ctx.in_cell {
+                if !ctx.in_t {
                     continue;
                 }
                 let name = parse_text(&*e)?;
@@ -575,7 +588,7 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
                     "apos" => "'",
                     _ => continue,
                 };
-                ctx.push_run_text(replacement, replacement);
+                ctx.t_buf.push_str(replacement);
             }
 
             Ok(Event::End(e)) => match e.name().as_ref() {
@@ -592,7 +605,18 @@ fn parse_slide(xml: &str, mut ctx: PptxContext) -> Result<String, ParsingError> 
                 b"a:rPr" => {
                     ctx.in_run_pr = false;
                 }
-                b"a:r" => {
+                b"a:t" | b"m:t" if ctx.in_t => {
+                    ctx.in_t = false;
+                    let raw = std::mem::take(&mut ctx.t_buf);
+                    let styled = if ctx.in_title_shape && !ctx.in_cell {
+                        raw.clone()
+                    } else {
+                        ctx.apply_run_style(&raw)
+                    };
+                    ctx.push_run_text(&styled, &raw);
+                }
+                b"a:r" | b"a:fld" => {
+                    ctx.in_run = false;
                     if let Some(htext) = ctx.hlink_run_text.take() {
                         let url = ctx
                             .active_hlink_rid
@@ -913,5 +937,149 @@ mod tests {
             md.contains("First line  \nSecond line  \nThird line"),
             "line break lost: {md:?}"
         );
+    }
+
+    fn slide_with_body(body: &str) -> String {
+        let xml = format!(
+            "<p:sld><p:cSld><p:spTree><p:sp><p:txBody>{body}</p:txBody></p:sp>\
+             </p:spTree></p:cSld></p:sld>"
+        );
+        parse_slide(&xml, PptxContext::new(HashMap::new(), HashMap::new(), true)).unwrap()
+    }
+
+    #[test]
+    fn run_properties_work_for_self_closing_rpr_and_boolean_attrs() {
+        let run = |rpr: &str| {
+            slide_with_body(&format!("<a:p><a:r>{rpr}<a:t>word</a:t></a:r></a:p>"))
+                .trim()
+                .to_string()
+        };
+
+        for (attr, styled) in [("b", "**word**"), ("i", "*word*")] {
+            for on in ["1", "true"] {
+                assert_eq!(run(&format!(r#"<a:rPr {attr}="{on}"/>"#)), styled);
+                assert_eq!(run(&format!(r#"<a:rPr {attr}="{on}"></a:rPr>"#)), styled);
+            }
+            for off in ["0", "false"] {
+                assert_eq!(run(&format!(r#"<a:rPr {attr}="{off}"/>"#)), "word");
+            }
+        }
+        assert_eq!(run(r#"<a:rPr b="true" i="1"/>"#), "***word***");
+        assert_eq!(run(r#"<a:rPr u="sng"/>"#), "<u>word</u>");
+        assert_eq!(run(r#"<a:rPr u="none"/>"#), "word");
+        assert_eq!(run(r#"<a:rPr strike="sngStrike"/>"#), "~~word~~");
+        assert_eq!(run(r#"<a:rPr strike="dblStrike"/>"#), "~~word~~");
+        assert_eq!(run(r#"<a:rPr strike="noStrike"/>"#), "word");
+
+        // Formatting survives tag whitespace and XML entities, and ends with the run.
+        let md = slide_with_body(
+            "<a:p>\n\
+               <a:r>\n  <a:rPr b=\"1\"/>\n  <a:t>R&amp;D &lt; 10</a:t>\n</a:r>\n\
+               <a:r><a:t> plain</a:t></a:r>\n\
+               <a:r><a:rPr b=\"1\" i=\"1\" u=\"sng\" strike=\"sngStrike\"/></a:r>\n\
+               <a:r><a:t> after</a:t></a:r>\n\
+             </a:p>",
+        );
+        assert_eq!(md.trim(), "**R&D < 10** plain after", "{md:?}");
+    }
+
+    #[test]
+    fn run_formatting_is_applied_inside_table_cells() {
+        let cell = |body: &str| format!("<a:tc><a:txBody>{body}</a:txBody></a:tc>");
+        let xml = format!(
+            "<p:sld><p:cSld><p:spTree><p:graphicFrame>\
+               <p:nvGraphicFramePr><p:cNvPr id=\"5\" name=\"Table 0\"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>\
+               <a:tbl>\
+                 <a:tr>{}{}</a:tr>\
+                 <a:tr>{}{}</a:tr>\
+               </a:tbl></p:graphicFrame></p:spTree></p:cSld></p:sld>",
+            cell(r#"<a:p><a:r><a:rPr sz="2400" b="1"/><a:t>Header</a:t></a:r></a:p>"#),
+            cell(r#"<a:p><a:r><a:rPr b="true"></a:rPr><a:t>Notes</a:t></a:r></a:p>"#),
+            cell(
+                r#"<a:p><a:r><a:rPr i="1"/><a:t>A | B</a:t></a:r><a:r><a:t> plain</a:t></a:r></a:p>
+                   <a:p><a:r><a:rPr b="1"/><a:t>Line 2</a:t></a:r></a:p>"#,
+            ),
+            cell(
+                r#"<a:p><a:r><a:rPr u="sng"/><a:t>R&amp;D</a:t></a:r>
+                   <a:r><a:rPr strike="sngStrike"/><a:t> old</a:t></a:r>
+                   <a:r><a:rPr b="0" i="false"/><a:t> ok</a:t></a:r>
+                   <a:br><a:rPr b="1"/></a:br>
+                   <a:r><a:t>next</a:t></a:r></a:p>"#,
+            ),
+        );
+        let md = parse_slide(&xml, PptxContext::new(HashMap::new(), HashMap::new(), true)).unwrap();
+        assert!(
+            md.contains("| **Header** | **Notes** |"),
+            "table header formatting lost: {md:?}"
+        );
+        assert!(
+            md.contains("| *A \\| B* plain<br>**Line 2** | <u>R&D</u> ~~old~~ ok  <br>next |"),
+            "table cell formatting or escaping wrong: {md:?}"
+        );
+    }
+
+    #[test]
+    fn non_run_rpr_does_not_leak_formatting_to_next_run() {
+        let md = slide_with_body(
+            "<a:p>\
+               <a:r><a:t>one</a:t></a:r>\
+               <a:br><a:rPr b=\"1\" i=\"1\" u=\"sng\" strike=\"sngStrike\"/></a:br>\
+               <a:r><a:t>two</a:t></a:r>\
+               <a:br><a:rPr b=\"1\" i=\"1\" u=\"sng\" strike=\"sngStrike\"></a:rPr></a:br>\
+               <a:r><a:t>three</a:t></a:r>\
+               <a:endParaRPr b=\"1\" i=\"1\" u=\"sng\" strike=\"sngStrike\"/>\
+             </a:p>\
+             <a:p>\
+               <a:r><a:t>next</a:t></a:r>\
+               <a:endParaRPr b=\"1\"><a:solidFill/></a:endParaRPr>\
+             </a:p>\
+             <a:p><a:r><a:t>last</a:t></a:r></a:p>",
+        );
+        assert_eq!(md.trim(), "one  \ntwo  \nthree\nnext\nlast", "{md:?}");
+    }
+
+    #[test]
+    fn hyperlink_with_rpr_keeps_link_and_does_not_leak_style() {
+        let mut rels = HashMap::new();
+        rels.insert("rId1".to_string(), "https://example.com".to_string());
+        let xml = "<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p>\
+                   <a:r><a:rPr b=\"1\" u=\"sng\"><a:hlinkClick r:id=\"rId1\"/></a:rPr><a:t>A &amp; B</a:t></a:r>\
+                   <a:r><a:t> after</a:t></a:r>\
+                   </a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>";
+        let md = parse_slide(xml, PptxContext::new(rels, HashMap::new(), true)).unwrap();
+        assert_eq!(md.trim(), "[A & B](https://example.com) after", "{md:?}");
+    }
+
+    #[test]
+    fn formula_text_is_kept() {
+        let md = slide_with_body(
+            "<a:p><a:r><a:t>Formula: </a:t></a:r>\
+             <a14:m><m:oMathPara><m:oMath><m:r><m:t>E=mc2</m:t></m:r></m:oMath></m:oMathPara></a14:m>\
+             </a:p>",
+        );
+        assert_eq!(md.trim(), "Formula: E=mc2", "{md:?}");
+    }
+
+    #[test]
+    fn field_formatting_is_kept_and_does_not_leak() {
+        let md = slide_with_body(
+            "<a:p><a:r><a:t>Date: </a:t></a:r>\
+             <a:fld id=\"{1}\" type=\"datetime\"><a:rPr b=\"1\"/><a:t>25.12.2026</a:t></a:fld>\
+             <a:r><a:t> tail</a:t></a:r></a:p>",
+        );
+        assert_eq!(md.trim(), "Date: **25.12.2026** tail", "{md:?}");
+    }
+
+    #[test]
+    fn styled_runs_in_title_do_not_leave_stray_markdown() {
+        let xml = "<p:sld><p:cSld><p:spTree><p:sp>\
+                   <p:nvSpPr><p:cNvPr id=\"2\" name=\"Title\"/><p:cNvSpPr/><p:nvPr><p:ph type=\"title\"/></p:nvPr></p:nvSpPr>\
+                   <p:txBody>\
+                     <a:p><a:r><a:rPr b=\"1\"/><a:t>T</a:t></a:r><a:r><a:rPr b=\"1\"/><a:t>ext</a:t></a:r></a:p>\
+                     <a:p><a:r><a:rPr b=\"1\"/><a:t>Bold</a:t></a:r><a:r><a:t> rest</a:t></a:r></a:p>\
+                     <a:p><a:r><a:rPr u=\"sng\"/><a:t>Agenda</a:t></a:r></a:p>\
+                   </p:txBody></p:sp></p:spTree></p:cSld></p:sld>";
+        let md = parse_slide(xml, PptxContext::new(HashMap::new(), HashMap::new(), true)).unwrap();
+        assert_eq!(md.trim(), "# Text\n# Bold rest\n# Agenda", "{md:?}");
     }
 }
