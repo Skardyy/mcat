@@ -487,14 +487,33 @@ impl ProcessingContext {
     }
 }
 
+static BASE64_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/=]{1024,}").unwrap());
+// U+FDD0 is reserved
+static STAND_IN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("\u{FDD0}([0-9]+)\u{FDD0}").unwrap());
+
 pub fn process(markdown: &str) -> String {
     let ctx = ProcessingContext::new();
 
-    let escaped_markdown = ctx.escape_unknown_elements(markdown);
+    // embedded images are megabytes with no html in them
+    let mut images = Vec::new();
+    let slim = BASE64_RE.replace_all(markdown, |caps: &regex::Captures| {
+        images.push(caps[0].to_owned());
+        format!("\u{FDD0}{}\u{FDD0}", images.len() - 1)
+    });
+
+    let escaped_markdown = ctx.escape_unknown_elements(&slim);
     let document = Html::parse_fragment(&escaped_markdown);
 
     let result = collect(document.root_element(), &ctx);
-    collapse_blanks(result.trim()).to_string()
+    let result = collapse_blanks(result.trim());
+
+    STAND_IN_RE
+        .replace_all(&result, |caps: &regex::Captures| {
+            let image = caps[1].parse().ok().and_then(|i: usize| images.get(i));
+            image.map_or(&caps[0], |v| v.as_str()).to_owned()
+        })
+        .into_owned()
 }
 
 #[cfg(test)]
@@ -802,5 +821,23 @@ mod tests {
         // backticks in the middle of a line don't open a fence
         let out = process("a = \"```\"\n\n<b>real</b>\n\na = \"```\"");
         assert!(out.contains("**real**"), "{out:?}");
+    }
+
+    #[test]
+    fn test_base64_comes_back_untouched() {
+        let long = "QUJD+/9=".repeat(400);
+        let url = format!("data:image/png;base64,{long}");
+
+        let html = format!(r#"<img src="{url}" alt="a" width="10"/>"#);
+        assert_eq!(process(&html), format!("![a]({url}#10x)"));
+
+        for untouched in [
+            format!("![a]({url})\n\n![b]({url}#10x)"),
+            format!("```\n<div>{url}</div>\n```\n\n`{url}`"),
+            format!("\u{FDD0}7\u{FDD0} mcat-base64-0- ;base64,short ![a]({url})"),
+            format!("| {url} |\n\n> {url}\n\n![b](data:x;base64,{long}\n{long})"),
+        ] {
+            assert_eq!(process(&untouched), untouched);
+        }
     }
 }
