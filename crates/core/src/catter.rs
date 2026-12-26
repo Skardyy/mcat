@@ -11,8 +11,7 @@ use tracing::{info, warn};
 
 use crate::{
     config::{ColorMode, McatConfig, OutputFormat},
-    interactive::{self, ImageStore},
-    markdown_viewer,
+    interactive, markdown_viewer,
     mcat_file::{McatFile, McatKind},
     report_failure,
 };
@@ -48,11 +47,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         .map(|v| v == &OutputFormat::Interactive)
         .unwrap_or(false)
     {
-        let result = ImageStore::new(&files, config);
-        let Some(images) = or_report(config, mf, result) else {
-            return Ok(true);
-        };
-        return interactive::run(images, config, out);
+        return interactive::run(&files, config, out);
     }
 
     let mcat_file = if files.len() > 1 {

@@ -12,7 +12,7 @@ use rayon::prelude::*;
 
 use super::{
     store::{ImageStore, ThumbnailSize},
-    viewer::{draw_frame, show_broken, show_status_bar},
+    viewer::{StatusBar, draw_frame, show_broken, show_status_bar},
 };
 
 #[derive(Clone, Copy)]
@@ -180,16 +180,15 @@ impl Grid {
             }
         };
         self.draw_border(&mut buf, selected - first, true)?;
-        show_status_bar(
-            &mut buf,
-            wininfo.sc_width,
-            wininfo.sc_height,
-            &images.name(selected),
-            images.error(selected).as_deref(),
-            selected,
-            images.len(),
-            None,
-        )?;
+        let (name, error) = (images.name(selected), images.error(selected));
+        let bar = StatusBar {
+            name: &name,
+            error: error.as_deref(),
+            index: selected,
+            total: images.len(),
+            zoom: None,
+        };
+        show_status_bar(&mut buf, wininfo, bar)?;
 
         if full {
             draw_frame(out, buf)?;

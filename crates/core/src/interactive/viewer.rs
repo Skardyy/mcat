@@ -6,7 +6,7 @@ use crossterm::{
     style::Print,
     terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode},
 };
-use rasteroid::image_extended::ZoomPanViewport;
+use rasteroid::{image_extended::ZoomPanViewport, term_misc::Wininfo};
 use std::{
     io::{self, Write},
     path::Path,
@@ -41,20 +41,26 @@ pub fn show_broken(
     Ok(())
 }
 
+pub struct StatusBar<'a> {
+    pub name: &'a str,
+    pub error: Option<&'a str>,
+    pub index: usize,
+    pub total: usize,
+    pub zoom: Option<String>,
+}
+
 /// the name in the divider, with the counter and the help hint under it
-pub fn show_status_bar(
-    out: &mut impl Write,
-    term_width: u16,
-    term_height: u16,
-    name: &str,
-    error: Option<&str>,
-    current_image: usize,
-    max_images: usize,
-    zoom: Option<String>,
-) -> io::Result<()> {
-    let width = term_width as usize;
-    let name_line = term_height.saturating_sub(2);
-    let info_line = term_height.saturating_sub(1);
+pub fn show_status_bar(out: &mut impl Write, wininfo: &Wininfo, bar: StatusBar) -> io::Result<()> {
+    let StatusBar {
+        name,
+        error,
+        index,
+        total,
+        zoom,
+    } = bar;
+    let width = wininfo.sc_width as usize;
+    let name_line = wininfo.sc_height.saturating_sub(2);
+    let info_line = wininfo.sc_height.saturating_sub(1);
 
     let file_name = Path::new(name)
         .file_name()
@@ -75,7 +81,7 @@ pub fn show_status_bar(
     let left = "─".repeat(line / 2);
     let right = "─".repeat(line - line / 2);
 
-    let mut counter = format!("‹ {}/{max_images} ›", current_image + 1);
+    let mut counter = format!("‹ {}/{total} ›", index + 1);
     if let Some(zoom) = zoom {
         counter.push_str(&format!(" · {zoom}x"));
     }
