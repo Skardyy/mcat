@@ -1,5 +1,8 @@
 use std::sync::LazyLock;
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Context;
 use anyhow::Result;
@@ -50,7 +53,11 @@ fn handle_data_uri(url: &str, images: &[&str]) -> Option<McatFile> {
     McatFile::from_bytes(bytes, None, None, None, true).ok()
 }
 
-fn handle_local_image(path: &str, markdown_file_dir: Option<&Path>) -> Result<McatFile> {
+fn handle_local_image(
+    path: &str,
+    markdown_file_dir: Option<&Path>,
+    merged_dirs: &[PathBuf],
+) -> Result<McatFile> {
     let original_path = Path::new(path);
 
     // Try absolute or CWD-relative path first
@@ -71,6 +78,15 @@ fn handle_local_image(path: &str, markdown_file_dir: Option<&Path>) -> Result<Mc
                 relative_path.display()
             )
         }
+    }
+
+    // a merged document, only taken when a single folder has it so we never guess
+    let mut found = merged_dirs
+        .iter()
+        .map(|dir| dir.join(path))
+        .filter(|p| p.exists());
+    if let (Some(file), None) = (found.next(), found.next()) {
+        return McatFile::from_path(file, true);
     }
 
     anyhow::bail!("Local image file not found: {}", path)
@@ -100,6 +116,7 @@ impl ImagePreprocessor {
         node: &'a AstNode<'a>,
         conf: &McatConfig,
         markdown_file_path: Option<&Path>,
+        merged_dirs: &[PathBuf],
         images: &[&str],
     ) -> Result<Self> {
         let _section = trace::section!("image preprocessing");
@@ -184,7 +201,11 @@ impl ImagePreprocessor {
                                 let tmp = if url.base_url.starts_with("data:") {
                                     handle_data_uri(&url.base_url, images)
                                 } else if is_local_path(&url.base_url) {
-                                    match handle_local_image(&url.base_url, markdown_dir) {
+                                    match handle_local_image(
+                                        &url.base_url,
+                                        markdown_dir,
+                                        merged_dirs,
+                                    ) {
                                         Ok(f) => Some(f),
                                         Err(e) => {
                                             warn!(%e);

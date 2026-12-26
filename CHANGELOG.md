@@ -1,5 +1,6 @@
 ## Src
 
+- fix(markdown_viewer): handle relative path images inside merged markdown better
 - perf(markdownify): push images directly into the buffer, saving a needless copy
 - perf(mcat): fixing a double copy/convert to markdown on a file that is already markdown
 - perf: pick base64 simd engine for platform that support

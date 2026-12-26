@@ -51,13 +51,21 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         return interactive::run(&files, config, out);
     }
 
-    let mcat_file = if files.len() > 1 {
+    let (mcat_file, merged_dirs) = if files.len() > 1 {
         if config.output.as_ref() == Some(&OutputFormat::Image) {
             anyhow::bail!("Cannot turn multiple files into an image.")
         };
         if files.iter().any(|v| v.kind == McatKind::Video) {
             anyhow::bail!("Cannot view multiple files if 1 of them is a video.")
         }
+
+        let mut merged_dirs: Vec<_> = files
+            .iter()
+            .filter(|v| v.kind == McatKind::Markdown)
+            .filter_map(|v| Some(v.path.as_deref()?.parent()?.to_path_buf()))
+            .collect();
+        merged_dirs.sort();
+        merged_dirs.dedup();
 
         // turns things that cannot be represented to images.
         let section = trace::section!("merge files");
@@ -87,9 +95,12 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         if md.is_empty() {
             return Ok(failed);
         }
-        &McatFile::from_bytes(md.into_bytes(), None, Some("md".to_owned()), None, true)?
+        (
+            &McatFile::from_bytes(md.into_bytes(), None, Some("md".to_owned()), None, true)?,
+            merged_dirs,
+        )
     } else {
-        mf
+        (mf, Vec::new())
     };
 
     // force certain things to be inline.
@@ -179,10 +190,13 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
                 ColorMode::Auto => is_tty,
             };
             let content = match use_color {
-                true => {
-                    markdown_viewer::md_to_ansi(&md, config.clone(), mcat_file.path.as_deref())?
-                        .into()
-                }
+                true => markdown_viewer::md_to_ansi(
+                    &md,
+                    config.clone(),
+                    mcat_file.path.as_deref(),
+                    &merged_dirs,
+                )?
+                .into(),
                 false => md,
             };
 
