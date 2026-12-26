@@ -126,6 +126,7 @@ pub fn parse_csv(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {
     let bytes = content.as_ref();
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(detect_delimiter(bytes))
+        .flexible(true)
         .from_reader(bytes);
 
     let headers = reader
@@ -148,7 +149,7 @@ pub fn parse_csv(content: impl AsRef<[u8]>) -> Result<String, ParsingError> {
 mod tests {
     use crate::sheets::detect_delimiter;
 
-    use super::{cell_text, to_markdown_table};
+    use super::{cell_text, parse_csv, to_markdown_table};
     use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
 
     #[test]
@@ -166,6 +167,14 @@ mod tests {
         assert_eq!(
             to_markdown_table(&headers, &rows),
             "| name | address |\n|---|---|\n| Jane \\| Doe | 12 Main St<br>Springfield |\n"
+        );
+    }
+
+    #[test]
+    fn rows_of_a_different_width_still_parse() {
+        assert_eq!(
+            parse_csv("a;b;c\n1;2\n4;5;6\n").unwrap(),
+            "| a | b | c |\n|---|---|---|\n| 1 | 2 |\n| 4 | 5 | 6 |\n"
         );
     }
 
