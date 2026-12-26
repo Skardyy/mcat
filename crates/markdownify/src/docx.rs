@@ -307,10 +307,11 @@ fn load_images(
         if let Ok(mut f) = archive.by_name(&path) {
             let mut bytes = Vec::new();
             if f.read_to_end(&mut bytes).is_ok() {
-                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                use crate::base64_engine;
+                use base64::Engine as _;
                 map.insert(
                     rid.clone(),
-                    (media_type.to_string(), STANDARD.encode(&bytes)),
+                    (media_type.to_string(), base64_engine().encode(&bytes)),
                 );
             }
         }

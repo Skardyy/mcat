@@ -31,12 +31,21 @@ fn is_local_path(url: &str) -> bool {
     !url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with("data:")
 }
 
+// Simd only exists on these two, it picks avx2/neon at runtime and falls back by itself
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn base64_engine() -> base64::engine::Simd {
+    base64::engine::Simd::standard(base64::engine::general_purpose::PAD)
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn base64_engine() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
 fn handle_data_uri(url: &str) -> Option<McatFile> {
     let rest = url.strip_prefix("data:")?;
     let (_, data) = rest.split_once("base64,")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .ok()?;
+    let bytes = base64_engine().decode(data).ok()?;
     McatFile::from_bytes(bytes, None, None, None, true).ok()
 }
 

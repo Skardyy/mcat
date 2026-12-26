@@ -396,10 +396,26 @@ fn code_fence(content: &str) -> String {
     "`".repeat(longest.max(2) + 1)
 }
 
+// Simd only exists on these two, it picks avx2/neon at runtime and falls back by itself
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) fn base64_engine() -> base64::engine::Simd {
+    base64::engine::Simd::standard(base64::engine::general_purpose::PAD)
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub(crate) fn base64_engine() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
 fn image_fallback(path: Option<&str>, bytes: Option<&[u8]>) -> String {
     if let Some(bytes) = bytes {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-        return format!("![Image](data:image/png;base64,{encoded})");
+        // encoded straight into the result, images are big enough for a second copy to show
+        let prefix = "![Image](data:image/png;base64,";
+        let mut out = String::with_capacity(prefix.len() + bytes.len().div_ceil(3) * 4 + 1);
+        out.push_str(prefix);
+        base64_engine().encode_string(bytes, &mut out);
+        out.push(')');
+        return out;
     }
     let path = path.unwrap_or("");
     format!("![Image]({path})")

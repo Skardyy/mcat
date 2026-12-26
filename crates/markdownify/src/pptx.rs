@@ -232,7 +232,8 @@ fn load_slide_images(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     rels: &HashMap<String, String>,
 ) -> HashMap<String, (String, String)> {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use crate::base64_engine;
+    use base64::Engine as _;
     let mut map = HashMap::new();
     for (rid, target) in rels {
         let path = if target.starts_with("../") {
@@ -256,7 +257,7 @@ fn load_slide_images(
             if f.read_to_end(&mut bytes).is_ok() {
                 map.insert(
                     rid.clone(),
-                    (media_type.to_string(), STANDARD.encode(&bytes)),
+                    (media_type.to_string(), base64_engine().encode(&bytes)),
                 );
             }
         }

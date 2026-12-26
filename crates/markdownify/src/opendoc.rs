@@ -201,7 +201,8 @@ fn get_attr(
 }
 
 fn load_images(archive: &mut ZipArchive<Cursor<&[u8]>>) -> HashMap<String, (String, String)> {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use crate::base64_engine;
+    use base64::Engine as _;
     let mut map = HashMap::new();
     let names: Vec<String> = (0..archive.len())
         .filter_map(|i| {
@@ -224,7 +225,10 @@ fn load_images(archive: &mut ZipArchive<Cursor<&[u8]>>) -> HashMap<String, (Stri
         if let Ok(mut f) = archive.by_name(&name) {
             let mut bytes = Vec::new();
             if f.read_to_end(&mut bytes).is_ok() {
-                map.insert(name, (media_type.to_string(), STANDARD.encode(&bytes)));
+                map.insert(
+                    name,
+                    (media_type.to_string(), base64_engine().encode(&bytes)),
+                );
             }
         }
     }
