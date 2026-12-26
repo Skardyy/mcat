@@ -548,6 +548,7 @@ pub enum Theme {
     Everforest,
     Autumn,
     Spring,
+    Emby,
 }
 
 impl Theme {
