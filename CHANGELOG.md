@@ -1,5 +1,6 @@
 ## Src
 
+- feat: added new emby theme (#139, im-n1)
 - perf(markdown_viewer): split `#` before matching the image for size suffix, base64 image is heavy to regex
 - perf(interactive_viewer): load images lazily for less memory and a faster grid
 - feat(interactive_viewer): added a new `o` keymap, giving an lsix like viewer (#98)
