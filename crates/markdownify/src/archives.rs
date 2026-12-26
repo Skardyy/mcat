@@ -1,4 +1,4 @@
-use crate::{MarkdownifyInput, error::ParsingError};
+use crate::{MarkdownifyInput, error::ParsingError, inline_image_len, push_inline_image};
 use std::{
     collections::BTreeMap,
     io::{Cursor, Read},
@@ -99,14 +99,24 @@ fn should_skip_file(name: &str) -> bool {
             .is_some_and(|f| f.to_string_lossy().starts_with("._"))
 }
 
+enum Content {
+    Markdown(String),
+    /// kept as bytes until rendering
+    Image(Vec<u8>),
+}
+
 #[derive(Default)]
 pub struct FileTree {
-    files: BTreeMap<String, String>,
+    files: BTreeMap<String, Content>,
 }
 
 impl FileTree {
     pub fn add_file(&mut self, path: String, content: String) {
-        self.files.insert(path, content);
+        self.files.insert(path, Content::Markdown(content));
+    }
+
+    pub fn add_image(&mut self, path: String, bytes: Vec<u8>) {
+        self.files.insert(path, Content::Image(bytes));
     }
 
     pub fn render(self) -> Result<String, ParsingError> {
@@ -114,7 +124,14 @@ impl FileTree {
             return Ok(String::new());
         }
 
-        let size = self.files.values().map(String::len).sum::<usize>();
+        let size = self
+            .files
+            .values()
+            .map(|content| match content {
+                Content::Markdown(md) => md.len(),
+                Content::Image(bytes) => inline_image_len(bytes),
+            })
+            .sum::<usize>();
         let mut output = String::with_capacity(size + self.files.len() * 256);
         output.push_str("```file-tree\n");
         self.render_tree(&mut output);
@@ -124,7 +141,10 @@ impl FileTree {
             output.push_str("# File: ");
             output.push_str(&name);
             output.push_str("\n\n");
-            output.push_str(&content);
+            match content {
+                Content::Markdown(md) => output.push_str(&md),
+                Content::Image(bytes) => push_inline_image(&mut output, &bytes),
+            }
             output.push_str("\n\n");
         }
         Ok(output)

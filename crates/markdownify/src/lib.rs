@@ -361,6 +361,12 @@ pub fn convert_files(
             })
             .unwrap_or_else(|| input.id.clone());
 
+        // images are encoded while rendering, saves a copy of images that can be few mb
+        if input.allow_inline_images && is_image(&input.bytes) {
+            tree.add_image(key, input.bytes);
+            continue;
+        }
+
         match input.convert() {
             Ok(content) => tree.add_file(key, content),
             Err(e) => errors.push((name, e)),
@@ -407,14 +413,24 @@ pub(crate) fn base64_engine() -> base64::engine::GeneralPurpose {
     base64::engine::general_purpose::STANDARD
 }
 
+const IMAGE_PREFIX: &str = "![Image](data:image/png;base64,";
+
+/// how much `push_inline_image` writes
+pub(crate) fn inline_image_len(bytes: &[u8]) -> usize {
+    IMAGE_PREFIX.len() + bytes.len().div_ceil(3) * 4 + 1
+}
+
+pub(crate) fn push_inline_image(out: &mut String, bytes: &[u8]) {
+    out.push_str(IMAGE_PREFIX);
+    base64_engine().encode_string(bytes, out);
+    out.push(')');
+}
+
 fn image_fallback(path: Option<&str>, bytes: Option<&[u8]>) -> String {
     if let Some(bytes) = bytes {
         // encoded straight into the result, images are big enough for a second copy to show
-        let prefix = "![Image](data:image/png;base64,";
-        let mut out = String::with_capacity(prefix.len() + bytes.len().div_ceil(3) * 4 + 1);
-        out.push_str(prefix);
-        base64_engine().encode_string(bytes, &mut out);
-        out.push(')');
+        let mut out = String::with_capacity(inline_image_len(bytes));
+        push_inline_image(&mut out, bytes);
         return out;
     }
     let path = path.unwrap_or("");

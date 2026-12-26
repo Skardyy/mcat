@@ -1,5 +1,6 @@
 ## Src
 
+- perf(markdownify): push images directly into the buffer, saving a needless copy
 - perf(mcat): fixing a double copy/convert to markdown on a file that is already markdown
 - perf: pick base64 simd engine for platform that support
 - perf(markdown_viewer): stash base64 before parsing the markdown, saves alot of time for markdown with embedded images
