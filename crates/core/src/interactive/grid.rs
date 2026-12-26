@@ -10,9 +10,9 @@ use crossterm::{
 use rasteroid::{Encoder, RasterEncoder, term_misc::Wininfo};
 use rayon::prelude::*;
 
-use crate::{
-    image_store::{ImageStore, ThumbnailSize},
-    image_viewer::{draw_frame, show_broken, show_status_bar},
+use super::{
+    store::{ImageStore, ThumbnailSize},
+    viewer::{draw_frame, show_broken, show_status_bar},
 };
 
 #[derive(Clone, Copy)]
