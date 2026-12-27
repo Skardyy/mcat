@@ -1,4 +1,9 @@
-use std::{io::Write, thread::Scope};
+use std::{
+    io::Write,
+    sync::mpsc::{self, RecvTimeoutError},
+    thread::{self, Scope},
+    time::Duration,
+};
 
 use anyhow::Result;
 use crossterm::{
@@ -166,34 +171,15 @@ impl Grid {
         let layout = self.layout;
         let page = selected / layout.per_page();
         let first = page * layout.per_page();
-        let mut buf = Vec::new();
-
-        let full = match self.drawn {
+        match self.drawn {
             Some((drawn_page, previous)) if drawn_page == page => {
+                let mut buf = Vec::new();
                 self.draw_border(&mut buf, previous - first, false)?;
-                false
+                self.draw_selection(&mut buf, images, selected, wininfo)?;
+                out.write_all(&buf)?;
+                out.flush()?;
             }
-            _ => {
-                self.draw_page(&mut buf, images, first, encoder, wininfo)?;
-                true
-            }
-        };
-        self.draw_border(&mut buf, selected - first, true)?;
-        let (name, error) = (images.name(selected), images.error(selected));
-        let bar = StatusBar {
-            name: &name,
-            error: error.as_deref(),
-            index: selected,
-            total: images.len(),
-            zoom: None,
-        };
-        show_status_bar(&mut buf, wininfo, bar)?;
-
-        if full {
-            draw_frame(out, buf)?;
-        } else {
-            out.write_all(&buf)?;
-            out.flush()?;
+            _ => self.draw_page(out, images, selected, encoder, wininfo)?,
         }
         self.drawn = Some((page, selected));
 
@@ -216,34 +202,105 @@ impl Grid {
         images.prefetch_thumbnails(scope, first..end, size, wininfo);
     }
 
+    /// replaces the screen with the page. thumbnails that have to be waited for show up as they
+    /// get ready, next to a spinner
     fn draw_page(
         &self,
-        buf: &mut Vec<u8>,
+        out: &mut impl Write,
         images: &ImageStore,
-        first: usize,
+        selected: usize,
         encoder: &RasterEncoder,
         wininfo: &Wininfo,
     ) -> Result<()> {
+        const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        const TICK: Duration = Duration::from_millis(80);
+
         let layout = self.layout;
+        let first = selected / layout.per_page() * layout.per_page();
         let end = (first + layout.per_page()).min(images.len());
         let size = layout.thumbnail_size(encoder, wininfo);
+        let info_line = wininfo.sc_height.saturating_sub(1);
 
-        let thumbnails = (first..end)
-            .into_par_iter()
-            .map(|index| images.thumbnail(index, &size, wininfo))
-            .collect::<Vec<_>>();
+        thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            scope.spawn(move || {
+                (first..end).into_par_iter().for_each_with(tx, |tx, index| {
+                    let _ = tx.send((index, images.thumbnail(index, &size, wininfo)));
+                });
+            });
 
-        for (spot, thumbnail) in thumbnails.into_iter().enumerate() {
-            let (x, y) = layout.position(spot);
-            if images.error(first + spot).is_some() {
-                show_broken(buf, (x, y), (layout.width, layout.height))?;
-                continue;
+            let mut buf = Vec::new();
+            let (mut done, mut frame) = (0, 0);
+            let (mut cleared, mut finished) = (false, false);
+            while !finished {
+                match rx.recv_timeout(TICK) {
+                    Ok((index, thumbnail)) => {
+                        done += 1;
+                        let (x, y) = layout.position(index - first);
+                        if images.error(index).is_some() {
+                            show_broken(&mut buf, (x, y), (layout.width, layout.height))?;
+                        } else {
+                            // encoders may scroll to make room, which is harmless from the top
+                            queue!(buf, MoveTo(0, 0))?;
+                            let at = Some((x + 1, y + 1));
+                            encoder.encode_image(thumbnail, &mut buf, wininfo, None, at)?;
+                        }
+                        // in time, don't clear
+                        if !cleared {
+                            continue;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.draw_selection(&mut buf, images, selected, wininfo)?;
+                        let spin = SPINNER[frame % SPINNER.len()];
+                        let count = end - first;
+                        frame += 1;
+                        queue!(
+                            buf,
+                            MoveTo(1, info_line),
+                            Print(format!("\x1b[90m{spin} {done}/{count}\x1b[0m"))
+                        )?;
+                    }
+                    // the status bar clears its line, which takes the spinner with it
+                    Err(RecvTimeoutError::Disconnected) => {
+                        self.draw_selection(&mut buf, images, selected, wininfo)?;
+                        finished = true;
+                    }
+                }
+
+                // clears the old page only once: after 80ms with no thumbnail, or when
+                // all of them are in, whichever comes first
+                if cleared {
+                    out.write_all(&buf)?;
+                    out.flush()?;
+                    buf.clear();
+                } else {
+                    draw_frame(out, std::mem::take(&mut buf))?;
+                    cleared = true;
+                }
             }
-            // encoders may scroll to make room, which is harmless from the top
-            queue!(buf, MoveTo(0, 0))?;
-            encoder.encode_image(thumbnail, buf, wininfo, None, Some((x + 1, y + 1)))?;
-        }
+            Ok(())
+        })
+    }
 
+    /// the border and status bar of the selected item
+    fn draw_selection(
+        &self,
+        buf: &mut Vec<u8>,
+        images: &ImageStore,
+        selected: usize,
+        wininfo: &Wininfo,
+    ) -> Result<()> {
+        self.draw_border(buf, selected % self.layout.per_page(), true)?;
+        let (name, error) = (images.name(selected), images.error(selected));
+        let bar = StatusBar {
+            name: &name,
+            error: error.as_deref(),
+            index: selected,
+            total: images.len(),
+            zoom: None,
+        };
+        show_status_bar(buf, wininfo, bar)?;
         Ok(())
     }
 
