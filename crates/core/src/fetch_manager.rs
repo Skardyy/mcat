@@ -322,7 +322,7 @@ struct ChromeRevision {
 impl ChromeRevision {
     pub fn default() -> Option<Self> {
         Some(ChromeRevision {
-            revision: 1045629,
+            revision: 1715016,
             platform: Platform::current()?,
             host: "https://storage.googleapis.com".to_owned(),
         })

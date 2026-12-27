@@ -151,15 +151,12 @@ impl ChromeHeadless {
             if let Some(status) = self.process.lock().unwrap().try_wait()? {
                 anyhow::bail!("headless chrome exited while starting: {status}");
             }
-            match timeout(
-                Duration::from_millis(2000),
-                TcpStream::connect(format!("127.0.0.1:{}", self.port)),
-            )
-            .await
-            {
-                Ok(Ok(_)) => return Ok(()),
-                Ok(Err(_)) | Err(_) => tokio::task::yield_now().await,
+            // the port opens before chrome can answer, so ask it something
+            let url = format!("http://127.0.0.1:{}/json/version", self.port);
+            if reqwest::get(url).await.is_ok() {
+                return Ok(());
             }
+            tokio::task::yield_now().await;
         }
     }
 
