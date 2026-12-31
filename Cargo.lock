@@ -1033,20 +1033,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
 
 [[package]]
-name = "fast_image_resize"
-version = "6.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9c50201dc184ba6553da1695aac20a042efffbe2d84542cee31917c86c3ab1e"
-dependencies = [
- "bytemuck",
- "cfg-if",
- "document-features",
- "image",
- "num-traits",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2429,7 +2415,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
- "pxfm",
+ "pxfm 0.1.30",
 ]
 
 [[package]]
@@ -2743,12 +2729,12 @@ dependencies = [
 
 [[package]]
 name = "pic-scale"
-version = "0.7.12"
+version = "0.7.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6edb0ff645d35accaec252de081d55984a0d6c952cb1e5dc2b9afa7c78f07288"
+checksum = "08309d4344bcf569476558c93dd1f8dce76f40e597f0d0e38b436f5c698b7d70"
 dependencies = [
  "num-traits",
- "pxfm",
+ "pxfm 0.2.3",
 ]
 
 [[package]]
@@ -2924,6 +2910,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "pxfm"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
+
+[[package]]
 name = "qoi"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3092,10 +3084,10 @@ dependencies = [
  "base64 0.23.1",
  "color_quant 2.0.0",
  "crossterm",
- "fast_image_resize",
  "ffmpeg-sidecar",
  "image",
  "libc",
+ "pic-scale",
  "rand 0.10.3",
  "rayon",
  "shared_memory_fork",

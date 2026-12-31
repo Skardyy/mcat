@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use crossterm::tty::IsTty;
+use image::DynamicImage;
 use rasteroid::{Encoder, RasterEncoder, term_misc};
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use std::{
@@ -136,6 +137,12 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
             let result = mcat_file.to_image(config, false, false);
             let Some(img) = or_report(config, mcat_file, result) else {
                 return Ok(true);
+            };
+            // png can't store floats
+            let img = match img {
+                img @ DynamicImage::ImageRgb32F(_) => img.to_rgb8().into(),
+                img @ DynamicImage::ImageRgba32F(_) => img.to_rgba8().into(),
+                img => img,
             };
             let mut buf = Vec::new();
             info_span!("encode image")

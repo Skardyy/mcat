@@ -31,5 +31,5 @@ pub enum RasterError {
     ShmemError(#[from] shared_memory_fork::ShmemError),
 
     #[error("resize error: {0}")]
-    ResizeError(#[from] fast_image_resize::ResizeError),
+    ResizeError(#[from] pic_scale::PicScaleError),
 }

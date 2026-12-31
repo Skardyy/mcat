@@ -1,5 +1,6 @@
 ## Src - V0.8.0
 
+- feat(rasteroid): improve the resizing speed of images, also convert 32bit images to 8 bit ones so it can be displayed/converted
 - chore(cdp)!: bump the fetched chromium revision
 - fix(mcat): stop deadlock when 2 mcats trying to screenshot html at the same time using headless chrome
 - fix(markdown_viewer): handle relative path images inside merged markdown better

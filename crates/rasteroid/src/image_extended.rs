@@ -1,8 +1,5 @@
-use fast_image_resize::{IntoImageView, Resizer, images::Image};
-use image::{
-    DynamicImage, GenericImage, GenericImageView, ImageEncoder,
-    codecs::pnm::{PnmEncoder, PnmSubtype},
-};
+use image::{DynamicImage, GenericImage, GenericImageView, ImageBuffer};
+use pic_scale::{ImageSize, ImageStore, ImageStoreMut, ResamplingFunction, Scaler};
 
 use crate::{error::RasterError, term_misc::Wininfo};
 
@@ -55,25 +52,20 @@ impl InlineImage for DynamicImage {
             wininfo.resolve_dims((src_width, src_height), width, height, resize_for_ascii)?;
 
         let (new_width, new_height) = calc_fit(src_width, src_height, width, height);
+        let (new_width, new_height) = (new_width.max(1), new_height.max(1));
 
-        let mut dst_image = Image::new(
-            new_width,
-            new_height,
-            self.pixel_type().ok_or(RasterError::InvalidImage)?,
-        );
-        let mut resizer = Resizer::new();
-        resizer.resize(self, &mut dst_image, None)?;
-
-        let mut buf = Vec::new();
-        PnmEncoder::new(&mut buf)
-            .with_subtype(PnmSubtype::ArbitraryMap)
-            .write_image(
-                dst_image.buffer(),
-                dst_image.width(),
-                dst_image.height(),
-                self.color().into(),
-            )?;
-        let resized = image::load_from_memory(&buf)?;
+        let resized = match resize_exact(self, new_width, new_height)? {
+            // terminals only show 8 bit, and png can't store floats
+            img @ (DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgb16(_)) => {
+                img.to_rgb8().into()
+            }
+            img @ (DynamicImage::ImageRgba32F(_) | DynamicImage::ImageRgba16(_)) => {
+                img.to_rgba8().into()
+            }
+            img @ DynamicImage::ImageLuma16(_) => img.to_luma8().into(),
+            img @ DynamicImage::ImageLumaA16(_) => img.to_luma_alpha8().into(),
+            img => img,
+        };
 
         if pad && (new_width != width || new_height != height) {
             let mut new_img = DynamicImage::new_rgba8(width, height);
@@ -93,6 +85,66 @@ impl InlineImage for DynamicImage {
 
         Ok(resized)
     }
+}
+
+/// Resizes to exactly `width x height` with Lanczos3, keeping the color type.
+fn resize_exact(img: &DynamicImage, width: u32, height: u32) -> Result<DynamicImage, RasterError> {
+    let src_size = ImageSize::new(img.width() as usize, img.height() as usize);
+    let dst_size = ImageSize::new(width as usize, height as usize);
+    let scaler = Scaler::new(ResamplingFunction::Lanczos3);
+
+    macro_rules! resize {
+        ($variant:ident, $buf:expr, $channels:literal, $bit_depth:literal, $plan:ident $(, $arg:expr)*) => {{
+            let src = ImageStore::<_, $channels>::borrow(
+                $buf.as_raw(),
+                src_size.width,
+                src_size.height,
+            )?;
+            let mut out = ImageBuffer::new(width, height);
+            let mut dst = ImageStoreMut::<_, $channels>::borrow(
+                &mut out,
+                dst_size.width,
+                dst_size.height,
+            )?;
+            dst.bit_depth = $bit_depth;
+            scaler
+                .$plan(src_size, dst_size $(, $arg)*)?
+                .resample(&src, &mut dst)?;
+            DynamicImage::$variant(out)
+        }};
+    }
+
+    Ok(match img {
+        DynamicImage::ImageLuma8(b) => resize!(ImageLuma8, b, 1, 8, plan_planar_resampling),
+        DynamicImage::ImageLumaA8(b) => {
+            resize!(ImageLumaA8, b, 2, 8, plan_gray_alpha_resampling, true)
+        }
+        DynamicImage::ImageRgb8(b) => resize!(ImageRgb8, b, 3, 8, plan_rgb_resampling),
+        DynamicImage::ImageRgba8(b) => resize!(ImageRgba8, b, 4, 8, plan_rgba_resampling, true),
+        DynamicImage::ImageLuma16(b) => {
+            resize!(ImageLuma16, b, 1, 16, plan_planar_resampling16, 16)
+        }
+        DynamicImage::ImageLumaA16(b) => {
+            resize!(
+                ImageLumaA16,
+                b,
+                2,
+                16,
+                plan_gray_alpha_resampling16,
+                true,
+                16
+            )
+        }
+        DynamicImage::ImageRgb16(b) => resize!(ImageRgb16, b, 3, 16, plan_rgb_resampling16, 16),
+        DynamicImage::ImageRgba16(b) => {
+            resize!(ImageRgba16, b, 4, 16, plan_rgba_resampling16, true, 16)
+        }
+        DynamicImage::ImageRgb32F(b) => resize!(ImageRgb32F, b, 3, 32, plan_rgb_resampling_f32),
+        DynamicImage::ImageRgba32F(b) => {
+            resize!(ImageRgba32F, b, 4, 32, plan_rgba_resampling_f32, true)
+        }
+        _ => return Err(RasterError::InvalidImage),
+    })
 }
 
 /// Handles zoom and pan state for viewing an image inside a fixed container.
@@ -329,7 +381,57 @@ pub fn calc_fit(src_width: u32, src_height: u32, dst_width: u32, dst_height: u32
 
 #[cfg(test)]
 mod tests {
-    use super::ZoomPanViewport;
+    use super::{ZoomPanViewport, resize_exact};
+    use image::{ColorType, DynamicImage, Rgba, RgbaImage};
+
+    #[test]
+    fn resize_supports_every_color_type() {
+        for color in [
+            ColorType::L8,
+            ColorType::La8,
+            ColorType::Rgb8,
+            ColorType::Rgba8,
+            ColorType::L16,
+            ColorType::La16,
+            ColorType::Rgb16,
+            ColorType::Rgba16,
+            ColorType::Rgb32F,
+            ColorType::Rgba32F,
+        ] {
+            let mut img = DynamicImage::from(RgbaImage::from_pixel(100, 80, Rgba([200; 4])));
+            img = match color {
+                ColorType::L8 => img.to_luma8().into(),
+                ColorType::La8 => img.to_luma_alpha8().into(),
+                ColorType::Rgb8 => img.to_rgb8().into(),
+                ColorType::L16 => img.to_luma16().into(),
+                ColorType::La16 => img.to_luma_alpha16().into(),
+                ColorType::Rgb16 => img.to_rgb16().into(),
+                ColorType::Rgba16 => img.to_rgba16().into(),
+                ColorType::Rgb32F => img.to_rgb32f().into(),
+                ColorType::Rgba32F => img.to_rgba32f().into(),
+                _ => img,
+            };
+            for (w, h) in [(50, 40), (150, 120), (100, 80)] {
+                let out = resize_exact(&img, w, h).unwrap();
+                assert_eq!((out.width(), out.height(), out.color()), (w, h, color));
+                let px = out.to_rgba8().get_pixel(w / 2, h / 2).0;
+                assert!(px[0].abs_diff(200) <= 1, "{color:?} {w}x{h}: {px:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn resize_does_not_bleed_transparent_pixels() {
+        let img = RgbaImage::from_fn(100, 100, |x, _| {
+            if x < 47 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([0, 255, 0, 0])
+            }
+        });
+        let out = resize_exact(&img.into(), 30, 30).unwrap().to_rgba8();
+        assert!(out.pixels().all(|p| p[3] == 0 || p[1] <= 2));
+    }
 
     #[test]
     fn clamp_pan_handles_container_larger_than_image() {
