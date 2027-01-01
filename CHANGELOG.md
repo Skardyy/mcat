@@ -1,5 +1,9 @@
 ## Src - V0.8.0
 
+- fix(markdownify): show elapsed hours in Excel duration cells (#141, @bishoe01)
+- fix(markdownify): leave tracked changes and comments out of odt text (#140, @socaseinpoint)
+- fix(markdownify): keep the text of a link inside an odt table cell (#135, @basil-k-aji-dev)
+- fix(markdownify): skip macos metadata files in tar archives (#137, @basil-k-aji-dev)
 - feat(interactive_viewer): added `c` command to copy the path of the file being viewed
 - feat(interactive_viewer): now hides the cursor during the interactive_viewer
 - feat(rasteroid): improve the resizing speed of images, also convert 32bit images to 8 bit ones so it can be displayed/converted
