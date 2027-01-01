@@ -118,6 +118,24 @@ fn cell_text(cell: &Data) -> String {
                 format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
             }
         }
+        Data::DateTime(dt) if dt.is_duration() => {
+            // Excel stores elapsed time in days. [h]:mm:ss counts all hours across days.
+            let millis = (dt.as_f64() * 86_400_000.0).round();
+            if !(0.0..u64::MAX as f64).contains(&millis.abs()) {
+                return cell.to_string();
+            }
+            let sign = if millis < 0.0 { "-" } else { "" };
+            let millis = millis.abs() as u64;
+            let hours = millis / 3_600_000;
+            let minutes = millis / 60_000 % 60;
+            let seconds = millis / 1_000 % 60;
+            let fraction = millis % 1_000;
+            if fraction == 0 {
+                format!("{sign}{hours:02}:{minutes:02}:{seconds:02}")
+            } else {
+                format!("{sign}{hours:02}:{minutes:02}:{seconds:02}.{fraction:03}")
+            }
+        }
         _ => cell.to_string(),
     }
 }
@@ -157,6 +175,21 @@ mod tests {
         assert_eq!(cell_text(&date(45366.0)), "2024-03-15");
         assert_eq!(cell_text(&date(45367.395833333336)), "2024-03-16 09:30:00");
         assert_eq!(cell_text(&Data::Float(45366.0)), "45366");
+    }
+
+    #[test]
+    fn elapsed_hours_do_not_wrap_at_midnight() {
+        let elapsed =
+            |v| Data::DateTime(ExcelDateTime::new(v, ExcelDateTimeType::TimeDelta, false));
+        assert_eq!(cell_text(&elapsed(0.0625)), "01:30:00");
+        assert_eq!(cell_text(&elapsed(1.5)), "36:00:00");
+        assert_eq!(cell_text(&elapsed(1.5 + 6.789 / 86_400.0)), "36:00:06.789");
+        assert_eq!(cell_text(&elapsed(59.9999 / 86_400.0)), "00:01:00");
+        assert_eq!(cell_text(&elapsed(-0.25)), "-06:00:00");
+        assert_eq!(cell_text(&elapsed(0.0)), "00:00:00");
+        assert_eq!(cell_text(&elapsed(-0.0001 / 86_400.0)), "00:00:00");
+        assert_eq!(cell_text(&elapsed(f64::MAX)), f64::MAX.to_string());
+        assert_eq!(cell_text(&Data::Float(1.5)), "1.5");
     }
 
     #[test]
