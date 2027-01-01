@@ -1,5 +1,6 @@
 ## Src - V0.8.0
 
+- fix(markdownify): keep the headings of docx files from a localized Word (#134, @Claniel)
 - fix(markdownify): show elapsed hours in Excel duration cells (#141, @bishoe01)
 - fix(markdownify): leave tracked changes and comments out of odt text (#140, @socaseinpoint)
 - fix(markdownify): keep the text of a link inside an odt table cell (#135, @basil-k-aji-dev)
