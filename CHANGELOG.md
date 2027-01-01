@@ -1,5 +1,6 @@
 ## Src - V0.8.0
 
+- fix(markdownify): accept csv rows of different widths (#136, @basil-k-aji-dev)
 - fix(markdownify): keep the headings of docx files from a localized Word (#134, @Claniel)
 - fix(markdownify): show elapsed hours in Excel duration cells (#141, @bishoe01)
 - fix(markdownify): leave tracked changes and comments out of odt text (#140, @socaseinpoint)
