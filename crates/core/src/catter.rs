@@ -49,7 +49,7 @@ pub fn cat(files: Vec<McatFile>, out: &mut impl Write, config: &McatConfig) -> R
         .map(|v| v == &OutputFormat::Interactive)
         .unwrap_or(false)
     {
-        return interactive::run(&files, config, out);
+        return interactive::run_and_report_failed_files(&files, config, out);
     }
 
     let (mcat_file, merged_dirs) = if files.len() > 1 {
