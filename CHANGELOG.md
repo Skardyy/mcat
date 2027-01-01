@@ -1,4 +1,4 @@
-## Src - V0.8.0
+## V0.8.0
 
 - fix(markdownify): accept csv rows of different widths (#136, @basil-k-aji-dev)
 - fix(markdownify): keep the headings of docx files from a localized Word (#134, @Claniel)
