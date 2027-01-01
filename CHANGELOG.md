@@ -1,5 +1,7 @@
 ## Src - V0.8.0
 
+- feat(interactive_viewer): added `c` command to copy the path of the file being viewed
+- feat(interactive_viewer): now hides the cursor during the interactive_viewer
 - feat(rasteroid): improve the resizing speed of images, also convert 32bit images to 8 bit ones so it can be displayed/converted
 - chore(cdp)!: bump the fetched chromium revision
 - fix(mcat): stop deadlock when 2 mcats trying to screenshot html at the same time using headless chrome

@@ -106,6 +106,7 @@ pub enum GridAction {
     Open,
     Quit,
     Help,
+    Copy,
     Nothing,
 }
 
@@ -130,6 +131,7 @@ pub fn handle_key(key: KeyEvent, selected: usize, total: usize, layout: GridLayo
         KeyCode::Enter | KeyCode::Char('o') | KeyCode::Esc => return GridAction::Open,
         KeyCode::Char('q') => return GridAction::Quit,
         KeyCode::Char('?') => return GridAction::Help,
+        KeyCode::Char('c') if !ctrl => return GridAction::Copy,
         _ => selected,
     };
 

@@ -1,5 +1,6 @@
 use std::{
     ops::Range,
+    path::Path,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -24,6 +25,7 @@ enum Source<'a> {
     // a single document, its pages come out all together
     Pages {
         name: String,
+        path: Option<&'a Path>,
         pages: Vec<Arc<DynamicImage>>,
     },
 }
@@ -56,6 +58,7 @@ impl<'a> ImageStore<'a> {
         let source = match files {
             [file] => Source::Pages {
                 name: file.name(),
+                path: file.path.as_deref(),
                 pages: file.to_album(config)?.into_iter().map(Arc::new).collect(),
             },
             _ => Source::Files(files),
@@ -88,6 +91,16 @@ impl<'a> ImageStore<'a> {
             Source::Pages { pages, .. } if pages.len() > 1 => format!("page {}", index + 1),
             Source::Pages { name, .. } => name.clone(),
         }
+    }
+
+    pub fn location(&self, index: usize) -> String {
+        let (path, name) = match &self.source {
+            Source::Files(files) => (files[index].path.as_deref(), files[index].name()),
+            Source::Pages { path, name, .. } => (*path, name.clone()),
+        };
+        path.and_then(|path| std::path::absolute(path).ok())
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or(name)
     }
 
     // why it couldn't be decoded, if it couldn't

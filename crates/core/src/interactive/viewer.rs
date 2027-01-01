@@ -1,8 +1,9 @@
 use super::grid::{self, GridAction, GridLayout};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use crossterm::{
-    cursor::MoveTo,
+    cursor::{Hide, MoveTo, Show},
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-    queue,
+    execute, queue,
     style::Print,
     terminal::{Clear, ClearType, disable_raw_mode, enable_raw_mode},
 };
@@ -123,6 +124,7 @@ pub const IMAGE_KEYS: &[(&str, &str)] = &[
     ("+ / -", "zoom"),
     ("0", "reset"),
     ("o", "grid"),
+    ("c", "copy path"),
     ("q / esc", "quit"),
 ];
 
@@ -131,6 +133,7 @@ pub const GRID_KEYS: &[(&str, &str)] = &[
     ("ctrl u / d", "page up / down"),
     ("g / G", "first / last"),
     ("enter / o / esc", "open"),
+    ("c", "copy path"),
     ("q", "quit"),
 ];
 
@@ -161,6 +164,23 @@ pub fn show_help_popup(
     queue!(out, MoveTo(x, y), Print(format!("╰{}╯", "─".repeat(INNER))))?;
 
     Ok(())
+}
+
+pub fn copy_to_clipboard(wininfo: &Wininfo, text: &str) -> io::Result<()> {
+    let data = STANDARD.encode(text);
+    let (prefix, suffix) = if wininfo.is_tmux {
+        ("\x1bPtmux;\x1b\x1b", "\x07\x1b\\")
+    } else {
+        ("\x1b", "\x07")
+    };
+    let info_line = wininfo.sc_height.saturating_sub(1);
+
+    execute!(
+        io::stdout(),
+        Print(format!("{prefix}]52;c;{data}{suffix}")),
+        MoveTo(1, info_line),
+        Print("\x1b[32m✓ copied\x1b[0m"),
+    )
 }
 
 /// cuts the start of a long name, so the number and extension stay readable
@@ -207,6 +227,25 @@ pub fn clear_screen(
     Ok(())
 }
 
+/// hides the cursor and turns on raw mode
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn new() -> io::Result<Self> {
+        enable_raw_mode()?;
+        let guard = Self;
+        execute!(io::stdout(), Hide)?;
+        Ok(guard)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), Show);
+        let _ = disable_raw_mode();
+    }
+}
+
 /// what the screen should show
 #[derive(Clone, Copy)]
 pub struct ViewerState {
@@ -224,9 +263,10 @@ pub fn run_interactive_viewer(
     image_height: u32,
     max_images: usize,
     grid: GridLayout,
+    copy: impl Fn(usize) -> io::Result<()>,
     mut callback: impl FnMut(&mut ZoomPanViewport, ViewerState) -> Option<()>,
 ) -> std::io::Result<()> {
-    enable_raw_mode()?;
+    let _guard = TerminalGuard::new()?;
 
     let mut viewport =
         ZoomPanViewport::new(container_width, container_height, image_width, image_height);
@@ -274,6 +314,10 @@ pub fn run_interactive_viewer(
                             grid_cursor = None;
                         }
                         GridAction::Help => help_open = true,
+                        GridAction::Copy => {
+                            copy(index)?;
+                            continue;
+                        }
                         GridAction::Quit => break 'outer,
                         GridAction::Nothing => continue,
                     }
@@ -462,6 +506,12 @@ pub fn run_interactive_viewer(
                     }
 
                     KeyEvent {
+                        code: KeyCode::Char('c'),
+                        modifiers: KeyModifiers::NONE,
+                        ..
+                    } => copy(current_image)?,
+
+                    KeyEvent {
                         code: KeyCode::Char('?'),
                         ..
                     } => {
@@ -495,6 +545,5 @@ pub fn run_interactive_viewer(
         }
     }
 
-    disable_raw_mode()?;
     Ok(())
 }

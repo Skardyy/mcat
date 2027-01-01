@@ -18,7 +18,7 @@ use crate::{config::McatConfig, mcat_file::McatFile, report_failure};
 use grid::{Grid, GridLayout};
 use store::ImageStore;
 use viewer::{
-    GRID_KEYS, IMAGE_KEYS, StatusBar, ViewerState, clear_screen, draw_frame,
+    GRID_KEYS, IMAGE_KEYS, StatusBar, ViewerState, clear_screen, copy_to_clipboard, draw_frame,
     run_interactive_viewer, show_broken, show_help_popup, show_status_bar,
 };
 
@@ -66,6 +66,7 @@ pub fn run(files: &[McatFile], opts: &McatConfig, out: &mut impl Write) -> Resul
             image_height,
             images.len(),
             layout,
+            |index| copy_to_clipboard(wininfo, &images.location(index)),
             |vp, state| {
                 let ViewerState {
                     current_image,
