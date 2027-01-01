@@ -31,7 +31,10 @@ const BEGIN_SYNCHRONIZED_UPDATE: &str = "\x1b[?2026h";
 const END_SYNCHRONIZED_UPDATE: &str = "\x1b[?2026l";
 const CLEAR_LINE: &str = "\x1b[2K";
 
-const HELP_WIDTH: usize = 36;
+const HELP_PADDING: usize = 2;
+const HELP_KEY_WIDTH: usize = 17;
+const HELP_ACTION_WIDTH: usize = 17;
+const HELP_WIDTH: usize = HELP_PADDING + HELP_KEY_WIDTH + HELP_ACTION_WIDTH;
 
 pub struct TerminalGuard;
 
@@ -155,7 +158,10 @@ pub fn draw_help(out: &mut impl Write, wininfo: &Wininfo, keys: &[(&str, &str)])
         queue!(
             buf,
             MoveTo(x, row),
-            Print(format!("│  {CYAN}{key:<15}{RESET}{action:<19}│"))
+            Print(format!(
+                "│{:HELP_PADDING$}{CYAN}{key:<HELP_KEY_WIDTH$}{RESET}{action:<HELP_ACTION_WIDTH$}│",
+                ""
+            ))
         )?;
     }
 
