@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "markdownify"
-version = "0.3.11"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "calamine",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "mcat"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -3079,7 +3079,7 @@ dependencies = [
 
 [[package]]
 name = "rasteroid"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "color_quant 2.0.0",
