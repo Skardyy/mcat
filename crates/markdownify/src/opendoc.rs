@@ -335,6 +335,12 @@ pub fn parse_opendoc(content: impl AsRef<[u8]>, inline: bool) -> Result<String, 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => match e.name().as_ref() {
+                // deleted text and comments, with their authors and dates
+                b"text:tracked-changes" | b"office:annotation" => {
+                    reader
+                        .read_to_end(e.name())
+                        .map_err(|err| ParsingError::ParsingError(err.to_string()))?;
+                }
                 b"text:h" => {
                     let level = get_attr(&e, b"text:outline-level", &reader)
                         .and_then(|v| v.parse::<u8>().ok())
@@ -527,6 +533,35 @@ mod tests {
         )
         .unwrap();
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn tracked_changes_are_left_out() {
+        let md = parse_opendoc(
+            odt_with_body(
+                "<text:tracked-changes><text:changed-region><text:deletion><office:change-info>\
+                 <dc:creator>Ann</dc:creator><dc:date>2026-01-01T10:00:00</dc:date>\
+                 </office:change-info><text:p>$100</text:p></text:deletion></text:changed-region>\
+                 </text:tracked-changes><text:p>Price is <text:change/>$200.</text:p>",
+            ),
+            true,
+        )
+        .unwrap();
+        assert_eq!(md, "Price is $200.");
+    }
+
+    #[test]
+    fn comments_do_not_cut_their_paragraph() {
+        let md = parse_opendoc(
+            odt_with_body(
+                "<text:p>Price<office:annotation><dc:creator>Ann</dc:creator>\
+                 <dc:date>2026-01-01T10:00:00</dc:date><text:p>Check this</text:p>\
+                 </office:annotation> is $200.</text:p>",
+            ),
+            true,
+        )
+        .unwrap();
+        assert_eq!(md, "Price is $200.");
     }
 
     #[test]
