@@ -1,7 +1,6 @@
 use image::{DynamicImage, codecs::jpeg::JpegEncoder};
 
 use crate::{
-    VideoFrame,
     error::RasterError,
     term_misc::{self, EnvIdentifiers, Wininfo},
 };
@@ -53,20 +52,4 @@ pub fn is_iterm_capable(env: &EnvIdentifiers) -> bool {
         || env.term_contains("konsole")
         || (env.term_contains("warp") && !env.contains("OS", "windows"))
         || env.has_key("KONSOLE_VERSION")
-}
-
-pub fn encode_frames(
-    frames: &mut dyn Iterator<Item = VideoFrame>,
-    out: &mut impl Write,
-    wininfo: &Wininfo,
-    offset: Option<u16>,
-    print_at: Option<(u16, u16)>,
-) -> Result<(), RasterError> {
-    crate::redraw_frames(frames, out, |img, buf| {
-        encode_image(img, buf, offset, print_at, wininfo)?;
-        Ok(wininfo.dim_to_cells(
-            &format!("{}px", img.height()),
-            term_misc::SizeDirection::Height,
-        )? as u16)
-    })
 }

@@ -1,7 +1,6 @@
 use crate::{
-    VideoFrame,
     error::RasterError,
-    term_misc::{self, EnvIdentifiers, Wininfo, loc_to_terminal, offset_to_terminal},
+    term_misc::{EnvIdentifiers, Wininfo, loc_to_terminal, offset_to_terminal},
 };
 use color_quant::NeuQuant;
 use image::{DynamicImage, ImageBuffer, Rgb};
@@ -169,22 +168,6 @@ fn write_gri<W: Write>(out: &mut W, repeat_count: usize, sixel: u8) -> Result<()
     }
 
     Ok(())
-}
-
-pub fn encode_frames(
-    frames: &mut dyn Iterator<Item = VideoFrame>,
-    out: &mut impl Write,
-    wininfo: &Wininfo,
-    offset: Option<u16>,
-    print_at: Option<(u16, u16)>,
-) -> Result<(), RasterError> {
-    crate::redraw_frames(frames, out, |img, buf| {
-        encode_image(img, buf, offset, print_at, wininfo)?;
-        Ok(wininfo.dim_to_cells(
-            &format!("{}px", img.height()),
-            term_misc::SizeDirection::Height,
-        )? as u16)
-    })
 }
 
 fn samplefac_for(pixel_count: usize) -> i32 {

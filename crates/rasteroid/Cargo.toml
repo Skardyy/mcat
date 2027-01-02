@@ -15,14 +15,12 @@ base64.workspace = true
 color_quant.workspace = true
 crossterm.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "pnm"] }
+libloading.workspace = true
 pic-scale.workspace = true
 rand.workspace = true
 signal-hook.workspace = true
 thiserror.workspace = true
 rayon.workspace = true
-
-[dev-dependencies]
-ffmpeg-sidecar.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

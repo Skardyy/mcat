@@ -1,12 +1,7 @@
 use image::DynamicImage;
 
-use crate::{
-    VideoFrame,
-    error::RasterError,
-    image_extended::InlineImage,
-    term_misc::{self, Wininfo},
-};
-use std::io::{BufRead, Write};
+use crate::{error::RasterError, term_misc};
+use std::io::Write;
 
 pub fn encode_image(
     img: &DynamicImage,
@@ -116,18 +111,4 @@ fn visual_weight(r: u8, g: u8, b: u8, a: u8) -> f32 {
     } else {
         luminance(r, g, b) * (a as f32 / 255.0)
     }
-}
-
-pub fn encode_frames(
-    frames: &mut dyn Iterator<Item = VideoFrame>,
-    mut out: impl Write,
-    wininfo: &Wininfo,
-    offset: Option<u16>,
-    print_at: Option<(u16, u16)>,
-) -> Result<(), RasterError> {
-    crate::redraw_frames(frames, &mut out, |img, buf| {
-        let resized = img.resize_plus(wininfo, Some("80%"), Some("40%"), true, false)?;
-        encode_image(&resized, buf, offset, print_at)?;
-        Ok(buf.as_slice().lines().count() as u16)
-    })
 }

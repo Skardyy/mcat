@@ -168,6 +168,17 @@ pub fn encode_image(
     Ok(())
 }
 
+/// Deletes an image that was sent with an `id` through [`encode_image`], and frees its data.
+pub fn delete_image(out: &mut impl Write, id: u32, wininfo: &Wininfo) -> Result<(), RasterError> {
+    let (prefix, suffix) = if wininfo.is_tmux {
+        ("\x1bPtmux;\x1b\x1b_G", "\x1b\x1b\\\x1b\\")
+    } else {
+        ("\x1b_G", "\x1b\\")
+    };
+    write!(out, "{prefix}a=d,d=I,i={id},q=2{suffix}")?;
+    Ok(())
+}
+
 const DIACRITICS: &[&str] = &[
     "0305", "030D", "030E", "0310", "0312", "033D", "033E", "033F", "0346", "034A", "034B", "034C",
     "0350", "0351", "0352", "0357", "035B", "0363", "0364", "0365", "0366", "0367", "0368", "0369",
@@ -277,6 +288,50 @@ fn process_frame(
         tmux,
     )?;
     Ok(())
+}
+
+/// Returns `true` if the terminal can play animations by itself.
+pub fn supports_animation(encoder: &RasterEncoder) -> bool {
+    matches!(
+        encoder,
+        RasterEncoder::Kitty {
+            animation_ext: true,
+            ..
+        }
+    )
+}
+
+/// Sends all the frames to the terminal, which keeps looping them after the process exits.
+///
+/// Only for terminals where [`supports_animation`] is `true`.
+///
+/// ```no_run
+/// use std::io::stdout;
+/// use rasteroid::{RasterEncoder, kitty_encoder, video_player::VideoFrames};
+/// use rasteroid::term_misc::{EnvIdentifiers, Wininfo};
+///
+/// let env = EnvIdentifiers::new();
+/// let wininfo = Wininfo::new(None, None, None, None, &env)?;
+/// let encoder = RasterEncoder::auto_detect(&env);
+///
+/// if kitty_encoder::supports_animation(&encoder) {
+///     let mut frames = VideoFrames::open("cat.gif", &wininfo, Some("80%"), Some("80%"))?;
+///     kitty_encoder::encode_animation(&mut frames, &mut stdout(), &wininfo, None, None)?;
+/// }
+/// # Ok::<(), rasteroid::error::RasterError>(())
+/// ```
+pub fn encode_animation(
+    frames: &mut dyn Iterator<Item = VideoFrame>,
+    out: &mut impl Write,
+    wininfo: &Wininfo,
+    offset: Option<u16>,
+    print_at: Option<(u16, u16)>,
+) -> Result<(), RasterError> {
+    #[cfg(all(unix, not(target_os = "android")))]
+    if crossterm::tty::IsTty::is_tty(&std::io::stdout()) {
+        return unsafe { encode_frames_fast(frames, out, wininfo, offset, print_at) };
+    }
+    encode_frames(frames, out, wininfo, offset, print_at)
 }
 
 /// # Safety
@@ -461,45 +516,6 @@ fn encode_frames_sep(
     write!(out, "{prefix}a=a,s=3,v=1,r=1,i={id},z={z}{suffix}")?;
     out.flush()?;
     Ok((id, last_index, frame_bytes))
-}
-
-pub fn encode_frames_redraw(
-    frames: &mut dyn Iterator<Item = VideoFrame>,
-    out: &mut impl Write,
-    wininfo: &Wininfo,
-    offset: Option<u16>,
-    print_at: Option<(u16, u16)>,
-    allow_unicode_placeholder: bool,
-) -> Result<(), RasterError> {
-    let (prefix, suffix) = if wininfo.is_tmux {
-        ("\x1bPtmux;\x1b\x1b_G", "\x1b\x1b\\\x1b\\")
-    } else {
-        ("\x1b_G", "\x1b\\")
-    };
-
-    let mut prev_id: Option<u32> = None;
-    crate::redraw_frames(frames, out, |img, buf| {
-        let id = rand::random::<u32>();
-        encode_image(
-            img,
-            buf,
-            offset,
-            print_at,
-            wininfo,
-            allow_unicode_placeholder,
-            Some(id),
-        )?;
-        if let Some(prev) = prev_id {
-            // d=I: delete the previous frame's placements and free its data
-            write!(buf, "{prefix}a=d,d=I,i={prev},q=2{suffix}")?;
-        }
-        prev_id = Some(id);
-
-        Ok(wininfo.dim_to_cells(
-            &format!("{}px", img.height()),
-            term_misc::SizeDirection::Height,
-        )? as u16)
-    })
 }
 
 pub fn is_kitty_capable(env: &EnvIdentifiers) -> Option<RasterEncoder> {
