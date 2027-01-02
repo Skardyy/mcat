@@ -366,10 +366,10 @@ impl Iterator for VideoFrames {
         loop {
             let missed_frame = frame.is_none() && waiting_since.elapsed() > MISSED_FRAME_TIMEOUT;
             let has_new_frame = self.mpv.has_new_frame();
-            if has_new_frame && self.mpv.is_new_frame_a_repaint() {
-                self.mpv.discard_new_frame().ok()?;
-            } else if has_new_frame || missed_frame {
-                frame = Some(self.mpv.render_to_rgb(width, height).ok()?);
+            let is_repaint = has_new_frame && self.mpv.is_new_frame_a_repaint();
+            if has_new_frame || missed_frame {
+                let rendered = self.mpv.render_to_rgb(width, height).ok()?;
+                frame = if is_repaint { frame } else { Some(rendered) };
             }
             self.mpv.wait_for_event();
 

@@ -307,7 +307,7 @@ impl Mpv {
         (width > 0 && height > 0).then_some((width, height))
     }
 
-    pub fn discard_new_frame(&mut self) -> Result<(), RasterError> {
+    fn discard_new_frame(&mut self) -> Result<(), RasterError> {
         if self.has_new_frame() {
             self.render_to_rgb(1, 1)?;
         }
