@@ -211,9 +211,11 @@ impl Mpv {
         };
 
         // options
-        let options = options
-            .iter()
-            .chain(&[(c"vo", c"libmpv"), (c"hwdec", c"auto-copy-safe")]);
+        let options = options.iter().chain(&[
+            (c"vo", c"libmpv"),
+            (c"hwdec", c"auto-copy-safe"),
+            (c"osd-font-provider", c"none"),
+        ]);
         for (name, value) in options {
             lib.check_status(unsafe {
                 (lib.set_option_string)(handle, name.as_ptr(), value.as_ptr())
